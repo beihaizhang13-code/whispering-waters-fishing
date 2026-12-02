@@ -1,4 +1,4 @@
-# 🎣 微风垂钓物语 2.0 (Whispering Waters Fishing)
+# 🎣 微风垂钓物语 v2.2.0 (Whispering Waters Fishing)
 
 一款基于原生 HTML5 Canvas + SVG + Tailwind CSS + Tone.js 开发的 2D/2.5D 休闲垂钓与生态观赏网页游戏，现已完成**前后端解耦全栈工程基座**：支持横向大世界自由探索、乘船远航、20 种独立建模鱼类互动收集、水族箱经营与悬赏订单玩法，并已构建共享数值契约、双端 SQLite/PostgreSQL 数据库迁移、平台无关后端服务骨架与自动化测试体系。
 

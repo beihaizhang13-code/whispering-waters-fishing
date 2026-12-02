@@ -85,6 +85,32 @@
     WWF.dpr = 1;
     WWF.canvas = null;
     WWF.ctx = null;
+    WWF.perf = { mode: 'auto', tier: 0, fps: 60 };
+
+    WWF.getEffectivePerfTier = function () {
+        if (!WWF.perf) return 0;
+        if (WWF.perf.mode === 'smooth') return Math.max(1, WWF.perf.tier || 1);
+        if (WWF.perf.mode === 'high') return 0;
+        return WWF.perf.tier || 0;
+    };
+
+    WWF.setPerfMode = function (mode) {
+        const normalized = (mode === 'smooth' || mode === 'high' || mode === 'auto') ? mode : 'auto';
+        if (!WWF.perf) WWF.perf = { mode: normalized, tier: 0, fps: 60 };
+        const prevTier = WWF.getEffectivePerfTier();
+        WWF.perf.mode = normalized;
+        WWF.perf.tier = normalized === 'smooth' ? 1 : 0;
+        try {
+            if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+                localStorage.setItem('wwf_perf_mode', normalized);
+            }
+        } catch (e) {}
+        if (typeof WWF.resizeCanvas === 'function') WWF.resizeCanvas();
+        if (WWF.getEffectivePerfTier() !== prevTier && typeof WWF.renderScene === 'function') {
+            WWF.renderScene();
+        }
+        if (typeof WWF.updateHUD === 'function') WWF.updateHUD();
+    };
 
     // ------------------------------------------------------------------------
     // 内部场景粒子池与环境对象
@@ -110,15 +136,33 @@
         boundaryWarnCooldown: 0,
         lastBiomeId: null,
         lastInBoat: null,
+        lastBoatUiKey: null,
+        lastPortalUiKey: null,
+        lastBiomeKey: null,
         domCache: null,
         renderCache: {
             key: '',
             skyGrad: null,
+            auroraKey: '',
+            auroraGrad: null,
             waterKey: '',
             waterGrad: null,
+            biomeWaterKey: '',
+            biomeWaterGrad: null,
+            goldTideKey: '',
+            goldTideGrad: null,
             terrainWaterY: -1,
             sandGrad: null,
-            grassGrad: null
+            grassGrad: null,
+            postGrad: null,
+            rockGrad: null,
+            hullGrad: null,
+            rowboatWoodGrad: null,
+            spiritBoatGrad: null,
+            rayKey: '',
+            rayGrad: null,
+            glowSprites: null,
+            badgeSprites: {}
         },
         dustPuffs: [],
         lastRodTipX: null
@@ -131,6 +175,143 @@
     function expSmoothFactor(rate, dt) {
         return 1 - Math.exp(-rate * Math.max(0, dt || 0));
     }
+
+    function get2DContext(canvas, opaque = false) {
+        if (!canvas || typeof canvas.getContext !== 'function') return null;
+        if (opaque) {
+            try {
+                const ctx = canvas.getContext('2d', { alpha: false });
+                if (ctx) return ctx;
+            } catch (e) {}
+        }
+        return canvas.getContext('2d');
+    }
+
+    function createOffscreenCanvas(w, h) {
+        if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+        try {
+            const c = document.createElement('canvas');
+            if (!c || typeof c.getContext !== 'function') return null;
+            c.width = Math.max(1, Math.ceil(w));
+            c.height = Math.max(1, Math.ceil(h));
+            const ctx = c.getContext('2d');
+            if (!ctx || typeof ctx.drawImage !== 'function') return null;
+            return { canvas: c, ctx };
+        } catch (e) {
+            return null;
+        }
+    }
+
+    const GLOW_PALETTES = {
+        gold: ['rgba(253, 224, 71, 0.92)', 'rgba(245, 158, 11, 0.36)', 'rgba(245, 158, 11, 0)'],
+        amber: ['rgba(251, 191, 36, 0.90)', 'rgba(245, 158, 11, 0.34)', 'rgba(251, 191, 36, 0)'],
+        sky: ['rgba(56, 189, 248, 0.90)', 'rgba(56, 189, 248, 0.32)', 'rgba(56, 189, 248, 0)'],
+        emerald: ['rgba(52, 211, 153, 0.90)', 'rgba(16, 185, 129, 0.34)', 'rgba(16, 185, 129, 0)'],
+        purple: ['rgba(168, 85, 247, 0.88)', 'rgba(139, 92, 246, 0.32)', 'rgba(139, 92, 246, 0)'],
+        cyan: ['rgba(103, 232, 249, 0.88)', 'rgba(56, 189, 248, 0.32)', 'rgba(56, 189, 248, 0)'],
+        sunWarm: ['rgba(254, 240, 138, 0.85)', 'rgba(253, 224, 71, 0.30)', 'rgba(255, 255, 255, 0)'],
+        sunOrange: ['rgba(251, 146, 60, 0.88)', 'rgba(251, 146, 60, 0.32)', 'rgba(255, 255, 255, 0)'],
+        moonSlate: ['rgba(148, 163, 184, 0.72)', 'rgba(148, 163, 184, 0.25)', 'rgba(255, 255, 255, 0)']
+    };
+
+    function ensureGlowSprites() {
+        if (scenePool.renderCache.glowSprites !== null) return scenePool.renderCache.glowSprites;
+        const map = {};
+        let hasAny = false;
+        const keys = Object.keys(GLOW_PALETTES);
+        for (let i = 0; i < keys.length; i++) {
+            const key = keys[i];
+            const off = createOffscreenCanvas(64, 64);
+            if (!off) {
+                scenePool.renderCache.glowSprites = false;
+                return false;
+            }
+            hasAny = true;
+            const stops = GLOW_PALETTES[key];
+            const g = off.ctx.createRadialGradient(32, 32, 2, 32, 32, 32);
+            g.addColorStop(0, stops[0]);
+            g.addColorStop(0.45, stops[1]);
+            g.addColorStop(1, stops[2]);
+            off.ctx.fillStyle = g;
+            off.ctx.fillRect(0, 0, 64, 64);
+            map[key] = off.canvas;
+        }
+        scenePool.renderCache.glowSprites = hasAny ? map : false;
+        return scenePool.renderCache.glowSprites;
+    }
+
+    function drawGlowSprite(ctx, paletteKey, x, y, radius, alpha) {
+        const sprites = ensureGlowSprites();
+        if (sprites && sprites[paletteKey]) {
+            const prevAlpha = ctx.globalAlpha;
+            if (alpha !== undefined && alpha !== 1) ctx.globalAlpha = prevAlpha * alpha;
+            ctx.drawImage(sprites[paletteKey], x - radius, y - radius, radius * 2, radius * 2);
+            if (alpha !== undefined && alpha !== 1) ctx.globalAlpha = prevAlpha;
+            return;
+        }
+        const stops = GLOW_PALETTES[paletteKey] || GLOW_PALETTES.gold;
+        const prevAlpha = ctx.globalAlpha;
+        if (alpha !== undefined && alpha !== 1) ctx.globalAlpha = prevAlpha * alpha;
+        ctx.fillStyle = stops[1];
+        ctx.beginPath();
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = stops[0];
+        ctx.beginPath();
+        ctx.arc(x, y, Math.max(1.5, radius * 0.42), 0, Math.PI * 2);
+        ctx.fill();
+        if (alpha !== undefined && alpha !== 1) ctx.globalAlpha = prevAlpha;
+    }
+
+    function drawBadgeSprite(ctx, cacheKey, text, sx, y, cfg) {
+        const dpr = WWF.dpr || 1;
+        const fullKey = `${cacheKey}|${dpr}`;
+        let sprite = scenePool.renderCache.badgeSprites[fullKey];
+        if (!sprite) {
+            const w = cfg.w;
+            const h = cfg.h;
+            const off = createOffscreenCanvas(Math.ceil((w + 6) * dpr), Math.ceil((h + 6) * dpr));
+            if (off) {
+                const octx = off.ctx;
+                octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                octx.fillStyle = cfg.bg;
+                octx.strokeStyle = cfg.border;
+                octx.lineWidth = cfg.lineWidth || 1.2;
+                octx.beginPath();
+                octx.roundRect(3, 3, w, h, cfg.radius || 6);
+                octx.fill();
+                octx.stroke();
+
+                octx.font = cfg.font || 'bold 11px sans-serif';
+                octx.fillStyle = cfg.fg;
+                octx.textAlign = 'center';
+                octx.textBaseline = 'middle';
+                octx.fillText(text, 3 + w * 0.5, 3 + h * 0.5 + 0.5);
+                sprite = { canvas: off.canvas, w: w + 6, h: h + 6 };
+                scenePool.renderCache.badgeSprites[fullKey] = sprite;
+            }
+        }
+        if (sprite) {
+            ctx.drawImage(sprite.canvas, Math.round(sx - sprite.w * 0.5), Math.round(y - 3), sprite.w, sprite.h);
+            return;
+        }
+        const bx = sx - cfg.w * 0.5;
+        ctx.fillStyle = cfg.bg;
+        ctx.strokeStyle = cfg.border;
+        ctx.lineWidth = cfg.lineWidth || 1.2;
+        ctx.beginPath();
+        ctx.roundRect(bx, y, cfg.w, cfg.h, cfg.radius || 6);
+        ctx.fill();
+        ctx.stroke();
+        ctx.font = cfg.font || 'bold 11px sans-serif';
+        ctx.fillStyle = cfg.fg;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, sx, y + cfg.h * 0.5 + 0.5);
+    }
+
+    WWF.createOffscreenCanvas = createOffscreenCanvas;
+    WWF.drawGlowSprite = drawGlowSprite;
 
     /**
      * 子步进二阶弹簧积分器，确保高刚度弹簧在任意帧率下稳定收敛
@@ -180,8 +361,240 @@
     ];
 
     // ------------------------------------------------------------------------
-    // 2. 场景辅助与粒子接口
+    // 2. 场景辅助、多场景安全兜底与粒子接口
     // ------------------------------------------------------------------------
+
+    const FALLBACK_SCENES = {
+        main_lake: {
+            id: 'main_lake',
+            name: '微风主湖',
+            width: WWF.WORLD_WIDTH || 2400,
+            requiresBoat: false,
+            minBoatX: 120,
+            maxBoatX: 2345,
+            freeBoatZoneMaxX: 1180,
+            autoBoardThresholdX: 1160,
+            walkableRanges: [
+                { id: 'shore_and_pier', minX: 48, maxX: 1160, autoBoardRight: true },
+                { id: 'emerald_islet_shore', minX: 1410, maxX: 1620, autoBoardRight: false }
+            ],
+            docks: [
+                {
+                    id: 'islet_west_dock',
+                    name: '湖心岛西码头',
+                    x: 1395,
+                    boatMinX: 1325,
+                    boatMaxX: 1435,
+                    landMinX: 1410,
+                    landMaxX: 1460,
+                    landX: 1425,
+                    landFacing: 1,
+                    boatX: 1360,
+                    boatFacing: -1
+                },
+                {
+                    id: 'islet_east_dock',
+                    name: '湖心岛东码头',
+                    x: 1635,
+                    boatMinX: 1600,
+                    boatMaxX: 1695,
+                    landMinX: 1570,
+                    landMaxX: 1620,
+                    landX: 1605,
+                    landFacing: -1,
+                    boatX: 1665,
+                    boatFacing: 1
+                }
+            ],
+            portals: [
+                {
+                    id: 'portal_main_to_channel_west',
+                    sceneId: 'main_lake',
+                    name: '浅滩水道口',
+                    label: '驶入芦苇水道',
+                    x: 165,
+                    minX: 120,
+                    maxX: 210,
+                    requiresBoat: true,
+                    transportMode: 'boat',
+                    targetSceneId: 'reed_channel',
+                    targetX: 220,
+                    targetFacing: 1,
+                    targetInBoat: true
+                },
+                {
+                    id: 'portal_main_to_channel_east',
+                    sceneId: 'main_lake',
+                    name: '湖心岛东水道口',
+                    label: '驶入芦苇水道',
+                    x: 1755,
+                    minX: 1715,
+                    maxX: 1795,
+                    requiresBoat: true,
+                    transportMode: 'boat',
+                    targetSceneId: 'reed_channel',
+                    targetX: 1120,
+                    targetFacing: -1,
+                    targetInBoat: true
+                }
+            ]
+        },
+        reed_channel: {
+            id: 'reed_channel',
+            name: '芦苇水道',
+            width: 1360,
+            requiresBoat: true,
+            minBoatX: 80,
+            maxBoatX: 1280,
+            freeBoatZoneMaxX: -1,
+            autoBoardThresholdX: null,
+            walkableRanges: [],
+            docks: [],
+            portals: [
+                {
+                    id: 'portal_channel_to_main_west',
+                    sceneId: 'reed_channel',
+                    name: '水道西出口',
+                    label: '返回芦苇浅滩',
+                    x: 110,
+                    minX: 60,
+                    maxX: 160,
+                    requiresBoat: true,
+                    transportMode: 'boat',
+                    targetSceneId: 'main_lake',
+                    targetX: 270,
+                    targetFacing: 1,
+                    targetInBoat: true
+                },
+                {
+                    id: 'portal_channel_to_main_east',
+                    sceneId: 'reed_channel',
+                    name: '水道东出口',
+                    label: '返回湖心岛东侧',
+                    x: 1235,
+                    minX: 1185,
+                    maxX: 1285,
+                    requiresBoat: true,
+                    transportMode: 'boat',
+                    targetSceneId: 'main_lake',
+                    targetX: 1665,
+                    targetFacing: -1,
+                    targetInBoat: true
+                }
+            ],
+            fishingSpots: [
+                { id: 'reed_channel_hidden_pool', name: '幽芦秘潭', minX: 560, maxX: 800, biomeId: 'islet', depthBonus: 1 }
+            ]
+        }
+    };
+
+    function getSceneObj(sceneId) {
+        if (typeof WWF.getScene === 'function') return WWF.getScene(sceneId);
+        const sid = sceneId || (WWF.player && WWF.player.sceneId) || 'main_lake';
+        return (WWF.SCENES && WWF.SCENES[sid]) || FALLBACK_SCENES[sid] || FALLBACK_SCENES.main_lake;
+    }
+
+    function getCurrentSceneObj() {
+        if (typeof WWF.getCurrentScene === 'function') return WWF.getCurrentScene();
+        return getSceneObj(WWF.player && WWF.player.sceneId);
+    }
+
+    function getSceneWidthVal(sceneId) {
+        if (typeof WWF.getSceneWidth === 'function') return WWF.getSceneWidth(sceneId);
+        const s = sceneId ? getSceneObj(sceneId) : getCurrentSceneObj();
+        return (s && s.width) || WWF.WORLD_WIDTH || 2400;
+    }
+
+    function getPlayerXVal() {
+        if (typeof WWF.getPlayerX === 'function') return WWF.getPlayerX();
+        const p = WWF.player;
+        if (!p) return 760;
+        if (p.sceneId && p.sceneId !== 'main_lake') {
+            return Number.isFinite(p.sceneX) ? p.sceneX : 0;
+        }
+        return Number.isFinite(p.worldX) ? p.worldX : 760;
+    }
+
+    function setPlayerXVal(x) {
+        if (typeof WWF.setPlayerX === 'function') {
+            WWF.setPlayerX(x);
+            return x;
+        }
+        const p = WWF.player;
+        if (!p) return x;
+        p.sceneX = x;
+        if (!p.sceneId || p.sceneId === 'main_lake') {
+            p.worldX = x;
+        }
+        return x;
+    }
+
+    function getWalkableRange(x, sceneId) {
+        if (typeof WWF.getWalkableRangeAtX === 'function') return WWF.getWalkableRangeAtX(x, sceneId);
+        const s = getSceneObj(sceneId);
+        const ranges = (s && s.walkableRanges) || [];
+        for (let i = 0; i < ranges.length; i++) {
+            const r = ranges[i];
+            if (x >= r.minX && x <= r.maxX) return r;
+        }
+        return null;
+    }
+
+    function getDockAt(x, inBoat, sceneId) {
+        if (typeof WWF.getActiveDock === 'function') return WWF.getActiveDock(x, inBoat, sceneId);
+        const s = getSceneObj(sceneId);
+        const docks = (s && s.docks) || [];
+        for (let i = 0; i < docks.length; i++) {
+            const d = docks[i];
+            const matched = inBoat
+                ? (x >= d.boatMinX && x <= d.boatMaxX)
+                : (x >= d.landMinX && x <= d.landMaxX);
+            if (matched) return d;
+        }
+        return null;
+    }
+
+    function getPortalAt(x, sceneId) {
+        if (typeof WWF.getActivePortal === 'function') return WWF.getActivePortal(x, sceneId);
+        const s = getSceneObj(sceneId);
+        const portals = (s && s.portals) || [];
+        for (let i = 0; i < portals.length; i++) {
+            const p = portals[i];
+            if (x >= p.minX && x <= p.maxX) return p;
+        }
+        return null;
+    }
+
+    function getCurrentBiomeObj() {
+        const scene = getCurrentSceneObj();
+        const px = getPlayerXVal();
+        if (scene.id !== 'main_lake' && WWF.BIOMES) {
+            const targetId = typeof scene.resolveBiomeIdAtX === 'function'
+                ? scene.resolveBiomeIdAtX(px)
+                : (px < 420 ? 'reed' : 'islet');
+            const matched = WWF.BIOMES.find(b => b.id === targetId);
+            if (matched) return matched;
+        }
+        if (typeof WWF.getBiomeAtX === 'function') {
+            if (WWF.getBiomeAtX.length >= 2) return WWF.getBiomeAtX(px, scene.id);
+            if (scene.id === 'main_lake') return WWF.getBiomeAtX(px);
+        }
+        if (typeof WWF.getCurrentBiome === 'function') return WWF.getCurrentBiome();
+        return (WWF.BIOMES && WWF.BIOMES[1]) || null;
+    }
+
+    function setDataAttr(el, key, val) {
+        if (!el) return;
+        const strVal = String(val);
+        if (el.dataset) {
+            if (el.dataset[key] !== strVal) el.dataset[key] = strVal;
+        } else if (typeof el.setAttribute === 'function') {
+            const attrName = 'data-' + key;
+            if (typeof el.getAttribute !== 'function' || el.getAttribute(attrName) !== strVal) {
+                el.setAttribute(attrName, strVal);
+            }
+        }
+    }
 
     /**
      * 返回当前画布水面 Y 坐标
@@ -193,17 +606,34 @@
     /**
      * 计算角色在给定世界 X 坐标处的脚底基准 Y 坐标
      */
-    function getCharacterFootY(worldX, inBoat) {
+    function getCharacterFootY(worldX, inBoat, sceneId) {
         const waterY = WWF.getWaterSurfaceY();
         const t = (WWF.game && WWF.game.time) || 0;
         if (inBoat) {
             const bob = Math.sin(t * 2.6 + worldX * 0.02) * 2.5;
             return waterY + 3 + bob;
         }
-        // 0..460 为倾斜暖沙草坡，460..1185 平滑衔接至木栈桥桥面 (waterY - 18)
-        if (worldX < 460) {
-            const ratio = Math.max(0, Math.min(1, worldX / 460));
-            return (waterY - 26) + ratio * 8;
+        const activeSceneId = sceneId || (WWF.player && WWF.player.sceneId) || 'main_lake';
+        if (activeSceneId === 'main_lake') {
+            // 0..460 为倾斜暖沙草坡，460..1185 平滑衔接至木栈桥桥面 (waterY - 18)
+            if (worldX < 460) {
+                const ratio = Math.max(0, Math.min(1, worldX / 460));
+                return (waterY - 26) + ratio * 8;
+            }
+            // 翡翠湖心岛岸 (1410..1620): 两端码头 (waterY - 24) 平滑隆起至岛面草坪 (1445..1585 为 waterY - 38)
+            if (worldX >= 1410 && worldX <= 1620) {
+                if (worldX < 1445) {
+                    const u = (worldX - 1410) / 35;
+                    const smooth = u * u * (3 - 2 * u);
+                    return (waterY - 24) - smooth * 14;
+                }
+                if (worldX > 1585) {
+                    const u = (1620 - worldX) / 35;
+                    const smooth = u * u * (3 - 2 * u);
+                    return (waterY - 24) - smooth * 14;
+                }
+                return waterY - 38;
+            }
         }
         return waterY - 18;
     }
@@ -237,9 +667,20 @@
         if (!canvas || !wrapper) return;
 
         const rect = wrapper.getBoundingClientRect();
-        const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
         const nextCw = Math.max(320, Math.floor(rect.width || 960));
         const nextCh = Math.max(260, Math.floor(rect.height || 480));
+        const rawDpr = window.devicePixelRatio || 1;
+        const tier = typeof WWF.getEffectivePerfTier === 'function' ? WWF.getEffectivePerfTier() : 0;
+        const area = Math.max(1, nextCw * nextCh);
+        let capDpr;
+        if (tier >= 2) {
+            capDpr = Math.max(0.65, Math.min(0.85, Math.sqrt(340000 / area)));
+        } else if (tier === 1) {
+            capDpr = Math.max(0.75, Math.min(1.0, Math.sqrt(480000 / area)));
+        } else {
+            capDpr = Math.max(1.0, Math.min(1.35, Math.sqrt(750000 / area)));
+        }
+        const nextDpr = Math.round(Math.min(rawDpr, capDpr) * 20) / 20;
         const nextW = Math.floor(nextCw * nextDpr);
         const nextH = Math.floor(nextCh * nextDpr);
 
@@ -256,7 +697,7 @@
         }
 
         WWF.canvas = canvas;
-        WWF.ctx = canvas.getContext('2d');
+        WWF.ctx = get2DContext(canvas, true);
         WWF.dpr = nextDpr;
         WWF.cw = nextCw;
         WWF.ch = nextCh;
@@ -266,12 +707,16 @@
         WWF.ctx.setTransform(WWF.dpr, 0, 0, WWF.dpr, 0, 0);
 
         scenePool.renderCache.key = '';
+        scenePool.renderCache.auroraKey = '';
         scenePool.renderCache.waterKey = '';
+        scenePool.renderCache.biomeWaterKey = '';
+        scenePool.renderCache.goldTideKey = '';
         scenePool.renderCache.terrainWaterY = -1;
+        scenePool.renderCache.rayKey = '';
 
         // 约束相机在合法范围内
         if (WWF.game) {
-            const maxCam = Math.max(0, WWF.WORLD_WIDTH - WWF.cw);
+            const maxCam = Math.max(0, getSceneWidthVal() - WWF.cw);
             WWF.game.cameraX = Math.max(0, Math.min(maxCam, WWF.game.cameraX || 0));
         }
         if (typeof WWF.renderScene === 'function') {
@@ -285,7 +730,17 @@
     WWF.initScene = function () {
         WWF.canvas = document.getElementById('fishingCanvas');
         if (!WWF.canvas) return;
-        WWF.ctx = WWF.canvas.getContext('2d');
+        WWF.ctx = get2DContext(WWF.canvas, true);
+
+        try {
+            if (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function') {
+                const savedPerfMode = localStorage.getItem('wwf_perf_mode');
+                if (savedPerfMode === 'auto' || savedPerfMode === 'smooth' || savedPerfMode === 'high') {
+                    WWF.perf.mode = savedPerfMode;
+                    if (savedPerfMode === 'smooth') WWF.perf.tier = Math.max(1, WWF.perf.tier || 1);
+                }
+            }
+        } catch (e) {}
 
         WWF.resizeCanvas();
         window.addEventListener('resize', WWF.resizeCanvas);
@@ -323,7 +778,8 @@
             });
         }
 
-        // 3. 初始化水下环境鱼影 (分布在 0..2400 四大生态区)
+        // 3. 初始化水下环境鱼影 (按当前场景宽度分布)
+        const initSceneW = getSceneWidthVal();
         scenePool.ambientFishes = [];
         const colorsByBiome = [
             'rgba(16, 185, 129, 0.22)',
@@ -332,7 +788,7 @@
             'rgba(129, 140, 248, 0.26)'
         ];
         for (let i = 0; i < 24; i++) {
-            const worldX = 60 + Math.random() * (WWF.WORLD_WIDTH - 120);
+            const worldX = 60 + Math.random() * Math.max(120, initSceneW - 120);
             const biomeIdx = Math.min(3, Math.floor(worldX / 600));
             const speed = (14 + Math.random() * 24) * (Math.random() < 0.5 ? 1 : -1);
             scenePool.ambientFishes.push({
@@ -363,7 +819,7 @@
         scenePool.fireflies = [];
         for (let i = 0; i < 28; i++) {
             scenePool.fireflies.push({
-                worldX: Math.random() * WWF.WORLD_WIDTH,
+                worldX: Math.random() * initSceneW,
                 yOffset: -60 + Math.random() * 75,
                 phase: Math.random() * Math.PI * 2,
                 speedX: -8 + Math.random() * 16,
@@ -407,8 +863,8 @@
             game.cameraLookAheadVel = 0;
             game.facingHoldTime = 1;
             game.facingTravelDist = 100;
-            const maxCam = Math.max(0, WWF.WORLD_WIDTH - WWF.cw);
-            game.cameraX = Math.max(0, Math.min(maxCam, WWF.player.worldX + initAhead - WWF.cw * 0.5));
+            const maxCam = Math.max(0, initSceneW - WWF.cw);
+            game.cameraX = Math.max(0, Math.min(maxCam, getPlayerXVal() + initAhead - WWF.cw * 0.5));
         }
 
         syncBiomeBadgeUI(true);
@@ -457,8 +913,10 @@
      * 计算并返回鱼竿握把与竿尖的世界坐标 { baseX, baseY, tipX, tipY }
      */
     WWF.getRodTip = function () {
-        const player = WWF.player || { worldX: 760, inBoat: false };
+        const player = WWF.player || { worldX: 760, inBoat: false, sceneId: 'main_lake' };
         const game = WWF.game || { state: 'IDLE', facing: 1, time: 0, chargePower: 0 };
+        const playerX = getPlayerXVal();
+        const sceneId = (player && player.sceneId) || 'main_lake';
         const dir = game.facing === -1 ? -1 : 1;
         const vf = clamp(typeof game.visualFacing === 'number' ? game.visualFacing : dir, -1, 1);
         const rf = clamp(typeof game.rodFacing === 'number' ? game.rodFacing : dir, -1.08, 1.08);
@@ -467,13 +925,13 @@
 
         const turnBouncePx = !player.inBoat ? Math.sin((game.turnBounce || 0) * Math.PI) * 3.0 : 0;
         const boatTurnBob = player.inBoat ? (1 - Math.abs(typeof game.boatFacing === 'number' ? game.boatFacing : dir)) * 1.5 : 0;
-        const footY = getCharacterFootY(player.worldX, player.inBoat) - turnBouncePx + boatTurnBob;
+        const footY = getCharacterFootY(playerX, player.inBoat, sceneId) - turnBouncePx + boatTurnBob;
 
         const leanSin = Math.sin(game.bodyLean || 0);
         const pitchShiftX = player.inBoat ? Math.sin((game.boatPitch || 0) * 0.65) * 30 : 0;
 
         // 握把世界坐标
-        const baseX = player.worldX + vf * 11 + leanSin * 14 + pitchShiftX;
+        const baseX = playerX + vf * 11 + leanSin * 14 + pitchShiftX;
         const baseY = footY - 31 + Math.abs(leanSin) * 1.5;
 
         // 根据垂钓状态决定鱼竿仰角与长度
@@ -526,66 +984,6 @@
     // ------------------------------------------------------------------------
 
     /**
-     * 同步左上角生态区徽章、乘船按钮文案与生态传送按钮高亮
-     */
-    function syncBiomeBadgeUI(force) {
-        if (!WWF.player || !WWF.getCurrentBiome) return;
-        const biome = WWF.getCurrentBiome();
-        if (force || !scenePool.domCache) {
-            scenePool.domCache = {
-                boatBtnText: document.getElementById('boatBtnText'),
-                mobileBoatBtnText: document.getElementById('mobileBoatBtnText'),
-                biomeLabel: document.getElementById('biomeLabel'),
-                jumpBtns: Array.from(document.querySelectorAll('.biome-jump-btn'))
-            };
-        }
-        const dom = scenePool.domCache;
-        const inBoat = Boolean(WWF.player.inBoat);
-
-        if (force || scenePool.lastInBoat !== inBoat) {
-            scenePool.lastInBoat = inBoat;
-            const desktopBoatStr = inBoat ? '靠岸下船' : '乘船探索';
-            if (dom.boatBtnText && dom.boatBtnText.textContent !== desktopBoatStr) {
-                dom.boatBtnText.textContent = desktopBoatStr;
-            }
-            const mobileBoatStr = inBoat ? '靠岸' : '乘船';
-            if (dom.mobileBoatBtnText && dom.mobileBoatBtnText.textContent !== mobileBoatStr) {
-                dom.mobileBoatBtnText.textContent = mobileBoatStr;
-            }
-        }
-
-        if (!biome) return;
-        if (!force && scenePool.lastBiomeId === biome.id) return;
-        scenePool.lastBiomeId = biome.id;
-
-        if (dom.biomeLabel) {
-            const depthDesc = biome.baseDepthBonus === 0
-                ? '浅水草滩'
-                : (biome.baseDepthBonus === 1 ? '水深适中' : '远古深渊');
-            const labelStr = `${biome.name} (${depthDesc})`;
-            if (dom.biomeLabel.textContent !== labelStr) {
-                dom.biomeLabel.textContent = labelStr;
-            }
-        }
-
-        const btns = dom.jumpBtns;
-        for (let i = 0; i < btns.length; i++) {
-            const btn = btns[i];
-            const idx = Number(btn.getAttribute('data-biome'));
-            const activeVal = idx === biome.index ? 'true' : 'false';
-            if (btn.dataset) {
-                if (btn.dataset.active !== activeVal) btn.dataset.active = activeVal;
-            } else if (typeof btn.setAttribute === 'function') {
-                btn.setAttribute('data-active', activeVal);
-            }
-        }
-
-        if (WWF.updateOddsPreview) {
-            WWF.updateOddsPreview();
-        }
-    }
-
-    /**
      * 判断玩家是否已解锁任意船只
      */
     function hasUnlockedAnyBoat() {
@@ -613,6 +1011,191 @@
     }
 
     /**
+     * 查询当前位置下乘船/靠岸按钮的交互状态与文案
+     */
+    WWF.getBoatActionInfo = function () {
+        const player = WWF.player;
+        if (!player) {
+            return { enabled: false, label: '乘船探索', mobileLabel: '乘船', reason: 'no_player' };
+        }
+        if (!player.inBoat && !hasUnlockedAnyBoat()) {
+            return { enabled: false, label: '乘船探索', mobileLabel: '乘船', reason: 'no_boat' };
+        }
+        const scene = getCurrentSceneObj();
+        const curX = getPlayerXVal();
+        if (scene.id === 'reed_channel') {
+            return { enabled: false, label: '水道禁下', mobileLabel: '禁下船', reason: 'channel_only' };
+        }
+        if (player.inBoat) {
+            const dock = getDockAt(curX, true, 'main_lake');
+            if (dock) {
+                return { enabled: true, label: '码头登岸', mobileLabel: '登岸', reason: 'dock_land', dock };
+            }
+            const freeMax = Number.isFinite(scene.freeBoatZoneMaxX) ? scene.freeBoatZoneMaxX : 1180;
+            if (curX <= freeMax) {
+                return { enabled: true, label: '靠岸下船', mobileLabel: '靠岸', reason: 'shore_land' };
+            }
+            return { enabled: false, label: '需靠近码头', mobileLabel: '近码头', reason: 'deep_water' };
+        }
+        const curRange = getWalkableRange(curX, 'main_lake');
+        const onIslet = (curRange && curRange.id === 'emerald_islet_shore') || (curX >= 1410 && curX <= 1620);
+        if (onIslet) {
+            const dock = getDockAt(curX, false, 'main_lake');
+            if (dock) {
+                return { enabled: true, label: '码头登船', mobileLabel: '登船', reason: 'dock_board', dock };
+            }
+            return { enabled: false, label: '前往码头', mobileLabel: '去码头', reason: 'need_dock' };
+        }
+        return { enabled: true, label: '乘船探索', mobileLabel: '乘船', reason: 'shore_board' };
+    };
+
+    /**
+     * 查询当前位置是否处于某切区出口范围内及交互状态
+     */
+    WWF.getPortalActionInfo = function () {
+        const player = WWF.player;
+        const scene = getCurrentSceneObj();
+        const curX = getPlayerXVal();
+        const portal = getPortalAt(curX, scene.id);
+        if (!portal) {
+            return {
+                visible: false,
+                enabled: false,
+                portal: null,
+                label: '',
+                mobileLabel: '',
+                reason: 'none'
+            };
+        }
+        if (portal.requiresBoat && !hasUnlockedAnyBoat()) {
+            return {
+                visible: true,
+                enabled: false,
+                portal,
+                label: '需解锁小艇',
+                mobileLabel: '需解锁船',
+                reason: 'no_boat'
+            };
+        }
+        if (portal.requiresBoat && !(player && player.inBoat)) {
+            return {
+                visible: true,
+                enabled: false,
+                portal,
+                label: '需先登船 (E)',
+                mobileLabel: '需先登船',
+                reason: 'need_board'
+            };
+        }
+        return {
+            visible: true,
+            enabled: true,
+            portal,
+            label: `${portal.label} (F)`,
+            mobileLabel: portal.label,
+            reason: 'ready'
+        };
+    };
+
+    /**
+     * 同步左上角生态区徽章、乘船按钮文案、切区按钮与生态传送按钮高亮
+     */
+    function syncBiomeBadgeUI(force) {
+        if (!WWF.player) return;
+        const scene = getCurrentSceneObj();
+        const biome = getCurrentBiomeObj();
+        if (force || !scenePool.domCache) {
+            scenePool.domCache = {
+                btnToggleBoat: document.getElementById('btnToggleBoat'),
+                boatBtnText: document.getElementById('boatBtnText'),
+                mobileBtnToggleBoat: document.getElementById('mobileBtnToggleBoat'),
+                mobileBoatBtnText: document.getElementById('mobileBoatBtnText'),
+                btnScenePortal: document.getElementById('btnScenePortal'),
+                scenePortalBtnText: document.getElementById('scenePortalBtnText'),
+                mobileBtnScenePortal: document.getElementById('mobileBtnScenePortal'),
+                mobileScenePortalBtnText: document.getElementById('mobileScenePortalBtnText'),
+                biomeLabel: document.getElementById('biomeLabel'),
+                jumpBtns: Array.from(document.querySelectorAll('.biome-jump-btn'))
+            };
+        }
+        const dom = scenePool.domCache;
+        const inBoat = Boolean(WWF.player.inBoat);
+
+        // 1. 乘船/登岸按钮状态与文案同步 (仅在变化时写 DOM)
+        const boatInfo = WWF.getBoatActionInfo();
+        const boatState = boatInfo.enabled ? 'ready' : 'disabled';
+        const boatKey = `${boatState}|${boatInfo.label}|${boatInfo.mobileLabel}`;
+        if (force || scenePool.lastBoatUiKey !== boatKey) {
+            scenePool.lastBoatUiKey = boatKey;
+            scenePool.lastInBoat = inBoat;
+            if (dom.boatBtnText && dom.boatBtnText.textContent !== boatInfo.label) {
+                dom.boatBtnText.textContent = boatInfo.label;
+            }
+            if (dom.mobileBoatBtnText && dom.mobileBoatBtnText.textContent !== boatInfo.mobileLabel) {
+                dom.mobileBoatBtnText.textContent = boatInfo.mobileLabel;
+            }
+            setDataAttr(dom.btnToggleBoat, 'state', boatState);
+            setDataAttr(dom.mobileBtnToggleBoat, 'state', boatState);
+        }
+
+        // 2. 航道切区按钮显隐与状态同步 (仅在变化时写 DOM)
+        const portalInfo = WWF.getPortalActionInfo();
+        const portalVisible = portalInfo.visible ? 'true' : 'false';
+        const portalState = portalInfo.enabled ? 'ready' : 'locked';
+        const portalKey = `${portalVisible}|${portalState}|${portalInfo.label}|${portalInfo.mobileLabel}`;
+        if (force || scenePool.lastPortalUiKey !== portalKey) {
+            scenePool.lastPortalUiKey = portalKey;
+            setDataAttr(dom.btnScenePortal, 'visible', portalVisible);
+            setDataAttr(dom.btnScenePortal, 'state', portalState);
+            setDataAttr(dom.mobileBtnScenePortal, 'visible', portalVisible);
+            setDataAttr(dom.mobileBtnScenePortal, 'state', portalState);
+            if (portalInfo.visible) {
+                if (dom.scenePortalBtnText && dom.scenePortalBtnText.textContent !== portalInfo.label) {
+                    dom.scenePortalBtnText.textContent = portalInfo.label;
+                }
+                if (dom.mobileScenePortalBtnText && dom.mobileScenePortalBtnText.textContent !== portalInfo.mobileLabel) {
+                    dom.mobileScenePortalBtnText.textContent = portalInfo.mobileLabel;
+                }
+            }
+        }
+
+        if (!biome) return;
+        const biomeKey = `${scene.id}|${biome.id}|${scene.id === 'main_lake' && inBoat ? 1 : 0}`;
+        if (!force && scenePool.lastBiomeKey === biomeKey) return;
+        scenePool.lastBiomeKey = biomeKey;
+        scenePool.lastBiomeId = biome.id;
+
+        if (dom.biomeLabel) {
+            let labelStr;
+            if (scene.id === 'reed_channel') {
+                labelStr = `芦苇水道 · ${biome.name}`;
+            } else {
+                const depthDesc = biome.baseDepthBonus === 0
+                    ? '浅水草滩'
+                    : (biome.baseDepthBonus === 1 ? '水深适中' : '远古深渊');
+                labelStr = `${biome.name} (${inBoat ? '🚣 乘船探索' : depthDesc})`;
+            }
+            if (dom.biomeLabel.textContent !== labelStr) {
+                dom.biomeLabel.textContent = labelStr;
+            }
+        }
+
+        const btns = dom.jumpBtns;
+        for (let i = 0; i < btns.length; i++) {
+            const btn = btns[i];
+            const idx = Number(btn.getAttribute('data-biome'));
+            const activeVal = (scene.id === 'main_lake' && idx === biome.index) ? 'true' : 'false';
+            setDataAttr(btn, 'active', activeVal);
+        }
+
+        if (WWF.updateOddsPreview) {
+            WWF.updateOddsPreview();
+        }
+    }
+
+    WWF.syncSceneUI = syncBiomeBadgeUI;
+
+    /**
      * 每帧更新：角色移动、乘船过渡、平滑相机、天气与环境粒子
      */
     WWF.updateSceneAndMovement = function (dt) {
@@ -622,16 +1205,19 @@
 
         const safeDt = Math.min(dt || 0.016, 0.1);
         const waterY = WWF.getWaterSurfaceY();
+        const scene = getCurrentSceneObj();
+        const sceneW = getSceneWidthVal(scene.id);
         const prevFacing = game.facing === -1 ? -1 : 1;
         const prevVx = game.vx || 0;
         const speedBonus = getEquippedBoatSpeedBonus();
         const maxSpeed = 185 * speedBonus;
 
+        game.portalCooldown = Math.max(0, (game.portalCooldown || 0) - safeDt);
         if (scenePool.boundaryWarnCooldown > 0) {
             scenePool.boundaryWarnCooldown = Math.max(0, scenePool.boundaryWarnCooldown - safeDt);
         }
 
-        // 1. 自由移动、SOCD 转向制动、加减速惯性与陆地/深水海域边界处理
+        // 1. 自由移动、SOCD 转向制动、加减速惯性与多场景船岸边界处理
         if (game.state === 'IDLE') {
             let moveDir = 0;
             if (game.moveLeft && game.moveRight) {
@@ -670,46 +1256,80 @@
 
             const speedRatio = clamp(Math.abs(game.vx) / Math.max(1, maxSpeed), 0, 1);
             if (Math.abs(game.vx) > 0.5) {
-                const oldX = player.worldX;
+                const oldX = getPlayerXVal();
                 let nextX = oldX + game.vx * safeDt;
 
-                // 左边界约束 (若在船上，浅滩最左到 120；步行最左到 48)
-                const minWorldX = player.inBoat ? 120 : 48;
-                const maxWorldX = WWF.WORLD_WIDTH - 55;
-                if (nextX <= minWorldX) {
-                    nextX = minWorldX;
-                    if (game.vx < 0) game.vx = 0;
-                } else if (nextX >= maxWorldX) {
-                    nextX = maxWorldX;
-                    if (game.vx > 0) game.vx = 0;
-                }
-
-                // 陆地与外海深水区边界 (x > 1160 为深水外海)
-                if (!player.inBoat && nextX > 1160) {
-                    if (hasUnlockedAnyBoat()) {
-                        player.inBoat = true;
-                        ensureEquippedBoat();
-                        game.boatFacing = typeof game.visualFacing === 'number' ? game.visualFacing : game.facing;
-                        game.boatFacingVel = 0;
-                        game.pose = 'row';
-                        WWF.addSplash(nextX, waterY + 4, 10, 0.85);
-                        WWF.addRipple(nextX, waterY + 5, 36, '125, 211, 252');
-                        if (WWF.Sound && WWF.Sound.playPlop) WWF.Sound.playPlop();
-                        if (WWF.showToast) WWF.showToast('🚣 已登船驶向外海！', 'info');
-                        syncBiomeBadgeUI(true);
-                    } else {
-                        nextX = 1160;
+                if (player.inBoat) {
+                    const minBoatX = Number.isFinite(scene.minBoatX) ? scene.minBoatX : (scene.id === 'reed_channel' ? 80 : 120);
+                    const maxBoatX = Number.isFinite(scene.maxBoatX) ? scene.maxBoatX : (sceneW - 55);
+                    if (nextX <= minBoatX) {
+                        nextX = minBoatX;
+                        if (game.vx < 0) game.vx = 0;
+                    } else if (nextX >= maxBoatX) {
+                        nextX = maxBoatX;
                         if (game.vx > 0) game.vx = 0;
-                        if (scenePool.boundaryWarnCooldown <= 0) {
-                            scenePool.boundaryWarnCooldown = 2.4;
-                            if (WWF.showToast) {
-                                WWF.showToast('⚓ 前方是深水外海，请先在【商店&换装】解锁橡木小艇！', 'warn');
+                    }
+                } else {
+                    let range = getWalkableRange(oldX, scene.id);
+                    if (!range && scene.id === 'main_lake') {
+                        if (oldX >= 1280 && oldX <= 1700) {
+                            range = { id: 'emerald_islet_shore', minX: 1410, maxX: 1620, autoBoardRight: false };
+                        } else {
+                            range = { id: 'shore_and_pier', minX: 48, maxX: 1160, autoBoardRight: true };
+                        }
+                    }
+
+                    if (!range) {
+                        nextX = oldX;
+                        game.vx = 0;
+                    } else {
+                        if (nextX < range.minX) {
+                            nextX = range.minX;
+                            if (game.vx < 0) game.vx = 0;
+                            if (!range.autoBoardRight && scenePool.boundaryWarnCooldown <= 0) {
+                                scenePool.boundaryWarnCooldown = 2.4;
+                                if (WWF.showToast) {
+                                    WWF.showToast('🏝️ 已到湖心岛岸边，请前往西/东码头按 [E] 或按钮登船！', 'warn');
+                                }
+                            }
+                        } else if (nextX > range.maxX) {
+                            if (range.autoBoardRight) {
+                                if (hasUnlockedAnyBoat()) {
+                                    player.inBoat = true;
+                                    ensureEquippedBoat();
+                                    game.boatFacing = typeof game.visualFacing === 'number' ? game.visualFacing : game.facing;
+                                    game.boatFacingVel = 0;
+                                    game.pose = 'row';
+                                    WWF.addSplash(nextX, waterY + 4, 10, 0.85);
+                                    WWF.addRipple(nextX, waterY + 5, 36, '125, 211, 252');
+                                    if (WWF.Sound && WWF.Sound.playPlop) WWF.Sound.playPlop();
+                                    if (WWF.showToast) WWF.showToast('🚣 已登船驶向外海！', 'info');
+                                    syncBiomeBadgeUI(true);
+                                } else {
+                                    nextX = range.maxX;
+                                    if (game.vx > 0) game.vx = 0;
+                                    if (scenePool.boundaryWarnCooldown <= 0) {
+                                        scenePool.boundaryWarnCooldown = 2.4;
+                                        if (WWF.showToast) {
+                                            WWF.showToast('⚓ 前方是深水外海，请先在【商店&换装】解锁橡木小艇！', 'warn');
+                                        }
+                                    }
+                                }
+                            } else {
+                                nextX = range.maxX;
+                                if (game.vx > 0) game.vx = 0;
+                                if (scenePool.boundaryWarnCooldown <= 0) {
+                                    scenePool.boundaryWarnCooldown = 2.4;
+                                    if (WWF.showToast) {
+                                        WWF.showToast('🏝️ 已到湖心岛岸边，请前往西/东码头按 [E] 或按钮登船！', 'warn');
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                player.worldX = nextX;
+                setPlayerXVal(nextX);
                 const movedDist = Math.abs(nextX - oldX);
                 if (player.inBoat) {
                     game.walkCycle += safeDt * (moveDir !== 0 ? 6.8 * speedBonus : 2.2 * speedRatio);
@@ -722,7 +1342,7 @@
                 if (player.inBoat && Math.abs(game.vx) > 28 && scenePool.boatRippleTimer <= 0) {
                     scenePool.boatRippleTimer = 0.22;
                     const sternSign = (typeof game.boatFacing === 'number' ? game.boatFacing : game.facing) >= 0 ? -1 : 1;
-                    WWF.addRipple(player.worldX + sternSign * 24, waterY + 6, 26, '186, 230, 253');
+                    WWF.addRipple(nextX + sternSign * 24, waterY + 6, 26, '186, 230, 253');
                 }
                 if (player.inBoat && moveDir !== 0 && WWF.Sound && WWF.Sound.playRow) {
                     WWF.Sound.playRow();
@@ -748,6 +1368,8 @@
             game.pose = poseMap[game.state] || 'idle';
         }
 
+        const curPx = getPlayerXVal();
+
         // 1.5 转向瞬间触发手感反馈 (微跳/船体倾侧/转弯浪花/脚底微尘/柔和音效)
         if (prevFacing !== game.facing) {
             game.facingHoldTime = 0;
@@ -756,12 +1378,13 @@
 
             if (player.inBoat) {
                 game.boatPitchVel = (game.boatPitchVel || 0) + game.facing * (0.42 + Math.min(0.45, Math.abs(prevVx) / 280));
-                WWF.addRipple(player.worldX + game.facing * 18, waterY + 6, 30, '186, 230, 253');
-                WWF.addSplash(player.worldX + game.facing * 20, waterY + 4, 4, 0.45);
+                WWF.addRipple(curPx + game.facing * 18, waterY + 6, 30, '186, 230, 253');
+                WWF.addSplash(curPx + game.facing * 20, waterY + 4, 4, 0.45);
                 if (WWF.Sound && WWF.Sound.playTurn) WWF.Sound.playTurn(true);
             } else if (Math.abs(prevVx) > 75) {
-                const footY = getCharacterFootY(player.worldX, false);
-                addTurnDust(player.worldX, footY - 1, prevFacing, player.worldX >= 575);
+                const footY = getCharacterFootY(curPx, false, scene.id);
+                const onPier = scene.id === 'main_lake' && curPx >= 575 && curPx <= 1188;
+                addTurnDust(curPx, footY - 1, prevFacing, onPier);
                 if (WWF.Sound && WWF.Sound.playTurn) WWF.Sound.playTurn(false);
             }
         }
@@ -815,7 +1438,7 @@
 
         if (player.inBoat) {
             const bfDir = (game.boatFacing || game.facing) >= 0 ? 1 : -1;
-            const waveRock = Math.cos((game.time || 0) * 2.6 + player.worldX * 0.02) * 0.024;
+            const waveRock = Math.cos((game.time || 0) * 2.6 + curPx * 0.02) * 0.024;
             const bowLift = -bfDir * (Math.abs(game.vx || 0) / Math.max(1, maxSpeed)) * 0.032;
             const pitchRes = stepSpring(
                 game.boatPitch || 0,
@@ -875,7 +1498,7 @@
         syncBiomeBadgeUI(false);
 
         // 2. 平滑无甩尾前瞻相机跟随 (轻点转身死区抑制 + 速度上限前瞻平滑)
-        const maxCameraX = Math.max(0, WWF.WORLD_WIDTH - WWF.cw);
+        const maxCameraX = Math.max(0, sceneW - WWF.cw);
         const isNarrow = WWF.cw < 580;
         const idleAheadMag = WWF.cw * (isNarrow ? 0.10 : 0.085);
         const chargeAheadMag = WWF.cw * (isNarrow ? 0.22 : 0.165);
@@ -917,10 +1540,10 @@
 
         let targetCameraX;
         if (game.state === 'WAITING' || game.state === 'BITING' || game.state === 'REELING' || game.state === 'LEAPING') {
-            const midFocusX = player.worldX * 0.48 + (game.bobberX || player.worldX) * 0.52;
+            const midFocusX = curPx * 0.48 + (game.bobberX || curPx) * 0.52;
             targetCameraX = midFocusX - WWF.cw * (isNarrow ? 0.48 : 0.42);
         } else {
-            targetCameraX = player.worldX + game.cameraLookAhead - WWF.cw * 0.5;
+            targetCameraX = curPx + game.cameraLookAhead - WWF.cw * 0.5;
         }
         targetCameraX = Math.max(0, Math.min(maxCameraX, targetCameraX));
         game.cameraX += (targetCameraX - game.cameraX) * expSmoothFactor(game.state === 'IDLE' ? 10.0 : 6.5, safeDt);
@@ -971,8 +1594,8 @@
         for (const ff of scenePool.fireflies) {
             ff.worldX += ff.speedX * safeDt;
             ff.phase += safeDt * 2.8;
-            if (ff.worldX < 20) ff.worldX = WWF.WORLD_WIDTH - 20;
-            if (ff.worldX > WWF.WORLD_WIDTH - 20) ff.worldX = 20;
+            if (ff.worldX < 20) ff.worldX = sceneW - 20;
+            if (ff.worldX > sceneW - 20) ff.worldX = 20;
         }
 
         // 7. 更新水面涟漪与水花粒子
@@ -1124,57 +1747,229 @@
     };
 
     // ------------------------------------------------------------------------
-    // 4. 登船切换与生态区快速传送
+    // 4. 登船切换、双向切区状态机与生态区快速传送
     // ------------------------------------------------------------------------
 
+    function resetCharacterMotionAndParticles(facingDir) {
+        const game = WWF.game;
+        if (!game) return;
+        const dir = facingDir === -1 ? -1 : 1;
+        game.moveLeft = false;
+        game.moveRight = false;
+        game.lastMoveDir = 0;
+        game.vx = 0;
+        game.moveBlend = 0;
+        game.facing = dir;
+        game.visualFacing = dir;
+        game.visualFacingVel = 0;
+        game.boatFacing = dir;
+        game.boatFacingVel = 0;
+        game.rodFacing = dir;
+        game.rodFacingVel = 0;
+        game.boatPitch = 0;
+        game.boatPitchVel = 0;
+        game.bodyLean = 0;
+        game.turnBounce = 0;
+        game.idleBobberSwingX = 0;
+        game.idleBobberSwingVx = 0;
+        scenePool.lastRodTipX = null;
+
+        const moveBtnIds = ['btnMoveLeft', 'btnMoveRight', 'mobileBtnMoveLeft', 'mobileBtnMoveRight'];
+        if (typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+            for (let i = 0; i < moveBtnIds.length; i++) {
+                const btn = document.getElementById(moveBtnIds[i]);
+                if (btn && btn.dataset) delete btn.dataset.pressed;
+            }
+        }
+
+        scenePool.ripples.length = 0;
+        scenePool.splashes.length = 0;
+        scenePool.dustPuffs.length = 0;
+        scenePool.goldenBubbles.length = 0;
+    }
+
+    function snapCameraToPlayer(targetX, facingDir, sceneId) {
+        const game = WWF.game;
+        if (!game) return;
+        const dir = facingDir === -1 ? -1 : 1;
+        const sceneW = getSceneWidthVal(sceneId);
+        const initAhead = dir * WWF.cw * (WWF.cw < 580 ? 0.10 : 0.085);
+        game.cameraLookAhead = initAhead;
+        game.cameraLookAheadVel = 0;
+        game.facingHoldTime = 1;
+        game.facingTravelDist = 100;
+        const maxCam = Math.max(0, sceneW - WWF.cw);
+        game.cameraX = Math.max(0, Math.min(maxCam, targetX + initAhead - WWF.cw * 0.5));
+    }
+
     /**
-     * 切换登船 / 上岸状态
+     * 切换登船 / 上岸状态（支持主湖浅滩栈桥与湖心岛西/东双码头）
      */
     WWF.toggleBoat = function () {
         const player = WWF.player;
         const game = WWF.game;
-        if (!player || !game) return;
+        if (!player || !game) return false;
 
         if (game.state !== 'IDLE') {
             if (WWF.showToast) WWF.showToast('🎣 请先完成当前垂钓再切换船只状态！', 'warn');
-            return;
+            return false;
         }
 
         if (!hasUnlockedAnyBoat()) {
             if (WWF.showToast) WWF.showToast('🚣 请先在【商店&换装】船坞解锁橡木小艇！', 'warn');
             if (WWF.openShopModal) WWF.openShopModal();
-            return;
+            return false;
         }
 
+        const scene = getCurrentSceneObj();
+        const curX = getPlayerXVal();
         const waterY = WWF.getWaterSurfaceY();
+
+        if (scene.id === 'reed_channel') {
+            if (WWF.showToast) WWF.showToast('🌿 芦苇水道两岸为深泥水草，仅可乘船通行！', 'warn');
+            return false;
+        }
+
         if (player.inBoat) {
-            // 若在 x > 1180 外海深水区，需先回到木栈桥左端才能上岸
-            if (player.worldX > 1180) {
-                if (WWF.showToast) WWF.showToast('⚓ 当前处于外海深水区，请先回到木栈桥左端才能上岸！', 'warn');
-                return;
+            const dock = getDockAt(curX, true, 'main_lake');
+            if (dock) {
+                const landDir = dock.landFacing === -1 ? -1 : 1;
+                setPlayerXVal(dock.landX);
+                player.inBoat = false;
+                game.vx = 0;
+                game.moveBlend = 0;
+                game.facing = landDir;
+                game.visualFacing = landDir;
+                game.visualFacingVel = 0;
+                game.boatFacing = landDir;
+                game.boatFacingVel = 0;
+                game.rodFacing = landDir;
+                game.rodFacingVel = 0;
+                game.boatPitch = 0;
+                game.boatPitchVel = 0;
+                WWF.addRipple(dock.landX, waterY + 5, 28, '255, 255, 255');
+                if (WWF.showToast) WWF.showToast('🏝️ 已在【' + dock.name + '】登岸，可沿湖心岛步行探索！', 'info');
+            } else if (curX <= (Number.isFinite(scene.freeBoatZoneMaxX) ? scene.freeBoatZoneMaxX : 1180)) {
+                player.inBoat = false;
+                game.boatPitch = 0;
+                game.boatPitchVel = 0;
+                WWF.addRipple(curX, waterY + 5, 28, '255, 255, 255');
+                if (WWF.showToast) WWF.showToast('已靠岸下船，可自由步行探索。', 'info');
+            } else {
+                if (WWF.showToast) WWF.showToast('⚓ 开阔深水区无法下船，请靠岸木栈桥或湖心岛西/东码头！', 'warn');
+                return false;
             }
-            player.inBoat = false;
-            game.boatPitch = 0;
-            game.boatPitchVel = 0;
-            WWF.addRipple(player.worldX, waterY + 5, 28, '255, 255, 255');
-            if (WWF.showToast) WWF.showToast('已靠岸下船，可自由步行探索。', 'info');
         } else {
-            player.inBoat = true;
-            ensureEquippedBoat();
-            game.boatFacing = typeof game.visualFacing === 'number' ? game.visualFacing : (game.facing || 1);
-            game.boatFacingVel = 0;
-            game.boatPitch = 0;
-            game.boatPitchVel = 0;
-            if (player.worldX < 120) player.worldX = 120;
-            WWF.addSplash(player.worldX, waterY + 4, 10, 0.85);
-            WWF.addRipple(player.worldX, waterY + 5, 36, '125, 211, 252');
-            if (WWF.Sound && WWF.Sound.playPlop) WWF.Sound.playPlop();
-            if (WWF.showToast) WWF.showToast('🚣 已登船！现在可驶向翡翠湖心岛与星渊沉船湾。', 'info');
+            const curRange = getWalkableRange(curX, 'main_lake');
+            const onIslet = (curRange && curRange.id === 'emerald_islet_shore') || (curX >= 1410 && curX <= 1620);
+            if (onIslet) {
+                const dock = getDockAt(curX, false, 'main_lake');
+                if (!dock) {
+                    if (WWF.showToast) WWF.showToast('🏝️ 岛上仅可在西/东码头登船，请先步行至码头标记处！', 'warn');
+                    return false;
+                }
+                const boatDir = dock.boatFacing === -1 ? -1 : 1;
+                setPlayerXVal(dock.boatX);
+                player.inBoat = true;
+                ensureEquippedBoat();
+                game.vx = 0;
+                game.moveBlend = 0;
+                game.facing = boatDir;
+                game.visualFacing = boatDir;
+                game.visualFacingVel = 0;
+                game.boatFacing = boatDir;
+                game.boatFacingVel = 0;
+                game.rodFacing = boatDir;
+                game.rodFacingVel = 0;
+                game.boatPitch = 0;
+                game.boatPitchVel = 0;
+                WWF.addSplash(dock.boatX, waterY + 4, 10, 0.85);
+                WWF.addRipple(dock.boatX, waterY + 5, 36, '125, 211, 252');
+                if (WWF.Sound && WWF.Sound.playPlop) WWF.Sound.playPlop();
+                if (WWF.showToast) WWF.showToast('🚣 已从【' + dock.name + '】登船启航！', 'info');
+            } else {
+                player.inBoat = true;
+                ensureEquippedBoat();
+                game.boatFacing = typeof game.visualFacing === 'number' ? game.visualFacing : (game.facing || 1);
+                game.boatFacingVel = 0;
+                game.boatPitch = 0;
+                game.boatPitchVel = 0;
+                const minBoatX = Number.isFinite(scene.minBoatX) ? scene.minBoatX : 120;
+                let boatX = curX;
+                if (boatX < minBoatX) {
+                    boatX = minBoatX;
+                    setPlayerXVal(boatX);
+                }
+                WWF.addSplash(boatX, waterY + 4, 10, 0.85);
+                WWF.addRipple(boatX, waterY + 5, 36, '125, 211, 252');
+                if (WWF.Sound && WWF.Sound.playPlop) WWF.Sound.playPlop();
+                if (WWF.showToast) WWF.showToast('🚣 已登船！现在可驶向翡翠湖心岛与星渊沉船湾。', 'info');
+            }
         }
 
         syncBiomeBadgeUI(true);
         if (WWF.updateHUD) WWF.updateHUD();
-        if (WWF.saveGame) WWF.saveGame();
+        if (typeof WWF.saveProgress === 'function') WWF.saveProgress();
+        else if (typeof WWF.saveGame === 'function') WWF.saveGame();
+        return true;
+    };
+
+    /**
+     * 尝试通过当前位置激活的航道入口切换场景
+     */
+    WWF.tryUseActivePortal = function () {
+        const player = WWF.player;
+        const game = WWF.game;
+        if (!player || !game) return false;
+
+        if (game.state !== 'IDLE') {
+            if (WWF.showToast) WWF.showToast('🎣 请先完成当前垂钓再切换航道！', 'warn');
+            return false;
+        }
+        if ((game.portalCooldown || 0) > 0) return false;
+
+        const scene = getCurrentSceneObj();
+        const curX = getPlayerXVal();
+        const portal = getPortalAt(curX, scene.id);
+        if (!portal) return false;
+
+        if (portal.requiresBoat && !hasUnlockedAnyBoat()) {
+            if (WWF.showToast) WWF.showToast('🚣 切换航道需乘船，请先在【商店&换装】解锁小艇！', 'warn');
+            if (WWF.openShopModal) WWF.openShopModal();
+            return false;
+        }
+        if (portal.requiresBoat && !player.inBoat) {
+            if (WWF.showToast) WWF.showToast('🚣 请先按 [E] 或点击登船按钮上船，再驶入航道！', 'warn');
+            return false;
+        }
+
+        if (scene.id === 'main_lake' && portal.targetSceneId !== 'main_lake') {
+            player.worldX = WWF.MAIN_LAKE_SAFE_X || 760;
+        }
+        player.sceneId = portal.targetSceneId;
+        setPlayerXVal(portal.targetX);
+        player.inBoat = Boolean(portal.targetInBoat);
+        if (player.inBoat) ensureEquippedBoat();
+
+        const targetFacing = portal.targetFacing === -1 ? -1 : 1;
+        resetCharacterMotionAndParticles(targetFacing);
+        snapCameraToPlayer(portal.targetX, targetFacing, portal.targetSceneId);
+        game.portalCooldown = 0.45;
+
+        const waterY = WWF.getWaterSurfaceY();
+        WWF.addRipple(portal.targetX, waterY + 6, 38, '110, 231, 183');
+        WWF.addSplash(portal.targetX, waterY + 4, 10, 0.8);
+        if (WWF.Sound && WWF.Sound.playPlop) WWF.Sound.playPlop();
+
+        syncBiomeBadgeUI(true);
+        if (WWF.updateHUD) WWF.updateHUD();
+        const targetScene = getSceneObj(portal.targetSceneId);
+        if (WWF.showToast) {
+            WWF.showToast(`⛵ ${portal.label}，已进入【${targetScene.name}】！`, 'info');
+        }
+        if (typeof WWF.saveProgress === 'function') WWF.saveProgress();
+        else if (typeof WWF.saveGame === 'function') WWF.saveGame();
+        return true;
     };
 
     /**
@@ -1205,38 +2000,18 @@
                 if (WWF.openShopModal) WWF.openShopModal();
                 return false;
             }
+            player.sceneId = 'main_lake';
             player.inBoat = true;
             ensureEquippedBoat();
         } else {
             // 传送回浅滩或木栈桥时默认站在岸边/栈桥上
+            player.sceneId = 'main_lake';
             player.inBoat = false;
         }
 
-        player.worldX = targetX;
-        game.facing = 1;
-        game.visualFacing = 1;
-        game.visualFacingVel = 0;
-        game.boatFacing = 1;
-        game.boatFacingVel = 0;
-        game.rodFacing = 1;
-        game.rodFacingVel = 0;
-        game.boatPitch = 0;
-        game.boatPitchVel = 0;
-        game.bodyLean = 0;
-        game.turnBounce = 0;
-        game.vx = 0;
-        game.moveBlend = 0;
-        game.idleBobberSwingX = 0;
-        game.idleBobberSwingVx = 0;
-        scenePool.lastRodTipX = null;
-
-        const initAhead = WWF.cw * (WWF.cw < 580 ? 0.10 : 0.085);
-        game.cameraLookAhead = initAhead;
-        game.cameraLookAheadVel = 0;
-        game.facingHoldTime = 1;
-        game.facingTravelDist = 100;
-        const maxCam = Math.max(0, WWF.WORLD_WIDTH - WWF.cw);
-        game.cameraX = Math.max(0, Math.min(maxCam, targetX + initAhead - WWF.cw * 0.5));
+        setPlayerXVal(targetX);
+        resetCharacterMotionAndParticles(1);
+        snapCameraToPlayer(targetX, 1, 'main_lake');
 
         const waterY = WWF.getWaterSurfaceY();
         WWF.addRipple(targetX, waterY + 6, 36, '125, 211, 252');
@@ -1247,7 +2022,8 @@
         syncBiomeBadgeUI(true);
         if (WWF.showToast) WWF.showToast(`${biome.icon} 已抵达【${biome.name}】！`, 'info');
         if (WWF.updateHUD) WWF.updateHUD();
-        if (WWF.saveGame) WWF.saveGame();
+        if (typeof WWF.saveProgress === 'function') WWF.saveProgress();
+        else if (typeof WWF.saveGame === 'function') WWF.saveGame();
         return true;
     };
 
@@ -1264,34 +2040,42 @@
 
         const cw = WWF.cw;
         const ch = WWF.ch;
+        const dpr = WWF.dpr || 1;
         const waterY = WWF.getWaterSurfaceY();
-        const player = WWF.player || { themeIndex: 0, weatherId: 'sunny', worldX: 760 };
+        const player = WWF.player || { themeIndex: 0, weatherId: 'sunny', worldX: 760, sceneId: 'main_lake' };
         const game = WWF.game || { time: 0, cameraX: 360, screenShake: 0 };
         const theme = WWF.THEMES[player.themeIndex || 0] || WWF.THEMES[0];
-        const camX = game.cameraX || 0;
+        const activeScene = getCurrentSceneObj();
+        const rawCamX = game.cameraX || 0;
+        const camX = Math.round(rawCamX * dpr) / dpr;
         const t = game.time || 0;
 
         ctx.save();
-        ctx.clearRect(0, 0, cw, ch);
 
-        // 应用镜头震动偏移
+        // 应用镜头震动偏移 (仅震动时清背景底色，常规帧由不透明天空与水体全覆盖)
         if (game.screenShake > 0.05) {
+            ctx.fillStyle = '#0b1826';
+            ctx.fillRect(0, 0, cw, ch);
             const sx = (Math.random() - 0.5) * game.screenShake * 1.6;
             const sy = (Math.random() - 0.5) * game.screenShake * 1.6;
             ctx.translate(sx, sy);
         }
 
         // ==================== 第 1 层：天空、日月星辰、流星雨、雷暴闪电 ====================
-        renderSkyAndCelestials(ctx, cw, ch, waterY, theme, player.weatherId, t);
+        renderSkyAndCelestials(ctx, cw, ch, waterY, theme, player.weatherId, camX, t);
 
         // ==================== 第 2 层：远景连绵山峦 (0.25x) & 中景林木岛屿剪影 (0.55x) ====================
         renderParallaxMountains(ctx, cw, waterY, theme, camX);
 
-        // ==================== 第 3 层：湖面水体渐变、四大生态区水底过渡、波光与环境鱼影 ====================
-        renderWaterAndUnderwater(ctx, cw, ch, waterY, theme, camX, t, game);
+        // ==================== 第 3 层：湖面水体渐变、生态水底过渡、波光与环境鱼影 ====================
+        renderWaterAndUnderwater(ctx, cw, ch, waterY, theme, camX, t, game, activeScene, player.weatherId);
 
-        // ==================== 第 4 层：2400px 世界坐标下的四大标志性地貌景观 ====================
-        renderBiomeLandmarks(ctx, cw, ch, waterY, theme, camX, t);
+        // ==================== 第 4 层：主湖四大生态地标 / 芦苇水道场景 ====================
+        if (activeScene.id === 'reed_channel') {
+            renderReedChannelLandmarks(ctx, cw, ch, waterY, theme, camX, t);
+        } else {
+            renderBiomeLandmarks(ctx, cw, ch, waterY, theme, camX, t);
+        }
 
         // 水面涟漪与水花粒子
         renderRipplesAndSplashes(ctx, camX);
@@ -1313,7 +2097,7 @@
     /**
      * 第 1 层：天空渐变、星辰极光、日月、视差云朵、流星雨与雷暴闪电
      */
-    function renderSkyAndCelestials(ctx, cw, ch, waterY, theme, weatherId, t) {
+    function renderSkyAndCelestials(ctx, cw, ch, waterY, theme, weatherId, camX, t) {
         const isMeteor = weatherId === 'meteor';
         const isStorm = weatherId === 'storm';
         const isRain = weatherId === 'rain';
@@ -1348,16 +2132,20 @@
         // 星夜或星陨极光夜：绘制闪烁星辰与极光彩带
         if (theme.isNight || isMeteor) {
             if (isMeteor) {
-                ctx.save();
-                const auroraGrad = ctx.createLinearGradient(0, waterY * 0.08, cw, waterY * 0.55);
-                auroraGrad.addColorStop(0, 'rgba(16, 185, 129, 0.0)');
-                auroraGrad.addColorStop(0.3, 'rgba(52, 211, 153, 0.16)');
-                auroraGrad.addColorStop(0.65, 'rgba(168, 85, 247, 0.18)');
-                auroraGrad.addColorStop(1, 'rgba(56, 189, 248, 0.0)');
-                ctx.fillStyle = auroraGrad;
+                const auroraKey = `${cw}|${waterY}`;
+                if (scenePool.renderCache.auroraKey !== auroraKey || !scenePool.renderCache.auroraGrad) {
+                    const ag = ctx.createLinearGradient(0, waterY * 0.08, cw, waterY * 0.55);
+                    ag.addColorStop(0, 'rgba(16, 185, 129, 0.0)');
+                    ag.addColorStop(0.3, 'rgba(52, 211, 153, 0.16)');
+                    ag.addColorStop(0.65, 'rgba(168, 85, 247, 0.18)');
+                    ag.addColorStop(1, 'rgba(56, 189, 248, 0.0)');
+                    scenePool.renderCache.auroraKey = auroraKey;
+                    scenePool.renderCache.auroraGrad = ag;
+                }
+                ctx.fillStyle = scenePool.renderCache.auroraGrad;
                 ctx.beginPath();
                 ctx.moveTo(0, waterY * 0.35);
-                for (let x = 0; x <= cw; x += 40) {
+                for (let x = 0; x <= cw; x += 48) {
                     const y = waterY * 0.24 + Math.sin(x * 0.012 + t * 0.8) * 18;
                     ctx.lineTo(x, y);
                 }
@@ -1365,7 +2153,6 @@
                 ctx.lineTo(0, 0);
                 ctx.closePath();
                 ctx.fill();
-                ctx.restore();
             }
 
             const starAlphas = [0.45, 0.65, 0.82, 0.96];
@@ -1395,17 +2182,14 @@
             ctx.restore();
         }
 
-        // 日月与柔和光晕 (雷暴时被乌云遮蔽减弱)
+        // 日月与柔和光晕 (雷暴时被乌云遮蔽减弱，使用同步对齐后的 camX)
         if (!isStorm) {
-            const sunX = cw * 0.76 - (WWF.game ? WWF.game.cameraX * 0.05 : 0);
+            const sunX = cw * 0.76 - camX * 0.05;
             const sunY = waterY * theme.sunYRatio * 2;
-            const glowGrad = ctx.createRadialGradient(sunX, sunY, 6, sunX, sunY, 76);
-            glowGrad.addColorStop(0, theme.sunGlow);
-            glowGrad.addColorStop(1, 'rgba(255,255,255,0)');
-            ctx.fillStyle = glowGrad;
-            ctx.beginPath();
-            ctx.arc(sunX, sunY, 76, 0, Math.PI * 2);
-            ctx.fill();
+            const sunPalette = (theme.isNight || isMeteor)
+                ? 'moonSlate'
+                : (theme.id === 'sunset' ? 'sunOrange' : 'sunWarm');
+            drawGlowSprite(ctx, sunPalette, sunX, sunY, 76, 0.75);
 
             ctx.fillStyle = theme.sunColor;
             ctx.beginPath();
@@ -1421,23 +2205,34 @@
             }
         }
 
-        // 流星雨绘制
+        // 流星雨绘制 (无每帧梯度分配，使用分段光尾描边)
         if (scenePool.meteors.length > 0) {
             ctx.save();
-            for (const m of scenePool.meteors) {
+            ctx.lineCap = 'round';
+            for (let i = 0; i < scenePool.meteors.length; i++) {
+                const m = scenePool.meteors[i];
                 const norm = Math.hypot(m.vx, m.vy) || 1;
-                const tx = m.x - (m.vx / norm) * m.len;
-                const ty = m.y - (m.vy / norm) * m.len;
-                const mGrad = ctx.createLinearGradient(m.x, m.y, tx, ty);
-                mGrad.addColorStop(0, m.color);
-                mGrad.addColorStop(1, 'rgba(255,255,255,0)');
-                ctx.strokeStyle = mGrad;
-                ctx.globalAlpha = Math.max(0, m.alpha);
+                const ux = m.vx / norm;
+                const uy = m.vy / norm;
+                const tx = m.x - ux * m.len;
+                const ty = m.y - uy * m.len;
+                const midX = m.x - ux * m.len * 0.45;
+                const midY = m.y - uy * m.len * 0.45;
+                const baseAlpha = Math.max(0, m.alpha);
+
+                ctx.strokeStyle = m.color;
+                ctx.globalAlpha = baseAlpha * 0.38;
+                ctx.lineWidth = 2.0;
+                ctx.beginPath();
+                ctx.moveTo(midX, midY);
+                ctx.lineTo(tx, ty);
+                ctx.stroke();
+
+                ctx.globalAlpha = baseAlpha;
                 ctx.lineWidth = 2.4;
-                ctx.lineCap = 'round';
                 ctx.beginPath();
                 ctx.moveTo(m.x, m.y);
-                ctx.lineTo(tx, ty);
+                ctx.lineTo(midX, midY);
                 ctx.stroke();
 
                 ctx.fillStyle = '#ffffff';
@@ -1448,92 +2243,147 @@
             ctx.restore();
         }
 
-        // 视差云朵 (0.16x)
-        const camOffset = (WWF.game ? WWF.game.cameraX : 0) * 0.16;
-        ctx.save();
-        for (const c of scenePool.clouds) {
-            const screenX = ((c.x - camOffset) % (cw + 260) + (cw + 260)) % (cw + 260) - 130;
-            const screenY = c.yRatio * waterY * 1.7;
-            ctx.fillStyle = isStorm
-                ? `rgba(30, 41, 59, ${Math.min(0.88, c.opacity + 0.25)})`
-                : (isRain ? `rgba(100, 116, 139, ${c.opacity})` : theme.cloudColor);
+        // 视差云朵 (0.16x；晴天默认单路径合批 1 次 fill)
+        const camOffset = camX * 0.16;
+        const cloudWrapW = cw + 260;
+        if (!isStorm && !isRain) {
+            ctx.fillStyle = theme.cloudColor;
             ctx.beginPath();
-            ctx.roundRect(screenX, screenY, c.w, c.h, c.h * 0.5);
-            ctx.arc(screenX + c.w * 0.32, screenY, c.h * 0.58, 0, Math.PI * 2);
-            ctx.arc(screenX + c.w * 0.66, screenY - 2, c.h * 0.48, 0, Math.PI * 2);
+            for (let i = 0; i < scenePool.clouds.length; i++) {
+                const c = scenePool.clouds[i];
+                const screenX = ((c.x - camOffset) % cloudWrapW + cloudWrapW) % cloudWrapW - 130;
+                const screenY = c.yRatio * waterY * 1.7;
+                ctx.roundRect(screenX, screenY, c.w, c.h, c.h * 0.5);
+                const r1 = c.h * 0.58;
+                const r2 = c.h * 0.48;
+                ctx.moveTo(screenX + c.w * 0.32 + r1, screenY);
+                ctx.arc(screenX + c.w * 0.32, screenY, r1, 0, Math.PI * 2);
+                ctx.moveTo(screenX + c.w * 0.66 + r2, screenY - 2);
+                ctx.arc(screenX + c.w * 0.66, screenY - 2, r2, 0, Math.PI * 2);
+            }
             ctx.fill();
+        } else {
+            for (let i = 0; i < scenePool.clouds.length; i++) {
+                const c = scenePool.clouds[i];
+                const screenX = ((c.x - camOffset) % cloudWrapW + cloudWrapW) % cloudWrapW - 130;
+                const screenY = c.yRatio * waterY * 1.7;
+                ctx.fillStyle = isStorm
+                    ? `rgba(30, 41, 59, ${Math.min(0.88, c.opacity + 0.25)})`
+                    : `rgba(100, 116, 139, ${c.opacity})`;
+                ctx.beginPath();
+                ctx.roundRect(screenX, screenY, c.w, c.h, c.h * 0.5);
+                ctx.moveTo(screenX + c.w * 0.32 + c.h * 0.58, screenY);
+                ctx.arc(screenX + c.w * 0.32, screenY, c.h * 0.58, 0, Math.PI * 2);
+                ctx.moveTo(screenX + c.w * 0.66 + c.h * 0.48, screenY - 2);
+                ctx.arc(screenX + c.w * 0.66, screenY - 2, c.h * 0.48, 0, Math.PI * 2);
+                ctx.fill();
+            }
         }
-        ctx.restore();
 
-        // 雷暴闪电树枝与瞬时白光
+        // 雷暴闪电树枝与瞬时白光 (双重描边替代 shadowBlur)
         if (scenePool.lightningAlpha > 0) {
             ctx.save();
             ctx.fillStyle = `rgba(224, 242, 254, ${scenePool.lightningAlpha * 0.35})`;
             ctx.fillRect(0, 0, cw, ch);
             if (scenePool.lightningBolt && scenePool.lightningBolt.length > 1) {
-                ctx.strokeStyle = `rgba(255, 255, 255, ${scenePool.lightningAlpha})`;
-                ctx.shadowColor = '#38bdf8';
-                ctx.shadowBlur = 16;
-                ctx.lineWidth = 2.8;
                 ctx.beginPath();
                 ctx.moveTo(scenePool.lightningBolt[0].x, scenePool.lightningBolt[0].y);
                 for (let i = 1; i < scenePool.lightningBolt.length; i++) {
                     ctx.lineTo(scenePool.lightningBolt[i].x, scenePool.lightningBolt[i].y);
                 }
+                ctx.strokeStyle = `rgba(56, 189, 248, ${(scenePool.lightningAlpha * 0.45).toFixed(2)})`;
+                ctx.lineWidth = 8;
+                ctx.stroke();
+                ctx.strokeStyle = `rgba(255, 255, 255, ${scenePool.lightningAlpha})`;
+                ctx.lineWidth = 2.6;
                 ctx.stroke();
             }
             ctx.restore();
         }
     }
 
+    // 预计算山峦高度查找表 (消除每帧视差山体 sin/cos 计算与超大离屏贴图)
+    const FAR_MOUNTAIN_STEP = 24;
+    const FAR_MOUNTAIN_MAX_WX = 4200;
+    const FAR_MOUNTAIN_TABLE = (() => {
+        const count = Math.ceil(FAR_MOUNTAIN_MAX_WX / FAR_MOUNTAIN_STEP) + 2;
+        const arr = new Float32Array(count);
+        for (let i = 0; i < count; i++) {
+            const wx = i * FAR_MOUNTAIN_STEP;
+            arr[i] = Math.sin(wx * 0.0045) * 42 + Math.cos(wx * 0.011) * 24 + 58;
+        }
+        return arr;
+    })();
+
+    const MID_MOUNTAIN_STEP = 20;
+    const MID_MOUNTAIN_MAX_WX = 4800;
+    const MID_MOUNTAIN_TABLE = (() => {
+        const count = Math.ceil(MID_MOUNTAIN_MAX_WX / MID_MOUNTAIN_STEP) + 2;
+        const arr = new Float32Array(count);
+        for (let i = 0; i < count; i++) {
+            const wx = i * MID_MOUNTAIN_STEP;
+            arr[i] = Math.sin(wx * 0.008 + 1.4) * 26 + Math.cos(wx * 0.021) * 14 + 30;
+        }
+        return arr;
+    })();
+
+    const MID_TREES = (() => {
+        const list = [];
+        for (let wx = 40; wx < 1700; wx += 55) {
+            list.push({
+                wx,
+                baseH: Math.sin(wx * 0.008 + 1.4) * 20 + 22,
+                treeH: 18 + (wx % 3) * 6
+            });
+        }
+        return list;
+    })();
+
     /**
      * 第 2 层：远景连绵山峦 (0.25x 视差) & 中景林木岛屿剪影 (0.55x 视差)
      */
     function renderParallaxMountains(ctx, cw, waterY, theme, camX) {
-        // 2.1 远景连绵雪顶/云雾群山 (0.25x 视差，世界网格采样避免边缘抖动)
         const farOffset = camX * 0.25;
-        const farStep = 16;
-        const startFarWx = Math.floor((farOffset - 20) / farStep) * farStep;
-        const endFarWx = farOffset + cw + 20 + farStep;
+        const midOffset = camX * 0.55;
+
+        const startFarIdx = Math.max(0, Math.floor((farOffset - FAR_MOUNTAIN_STEP) / FAR_MOUNTAIN_STEP));
+        const endFarIdx = Math.min(
+            FAR_MOUNTAIN_TABLE.length - 1,
+            Math.ceil((farOffset + cw + FAR_MOUNTAIN_STEP) / FAR_MOUNTAIN_STEP)
+        );
         ctx.fillStyle = theme.mountainFar;
         ctx.beginPath();
-        ctx.moveTo(startFarWx - farOffset, waterY);
-        for (let wx = startFarWx; wx <= endFarWx; wx += farStep) {
-            const sx = wx - farOffset;
-            const h = Math.sin(wx * 0.0045) * 42 + Math.cos(wx * 0.011) * 24 + 58;
-            ctx.lineTo(sx, waterY - h);
+        ctx.moveTo(startFarIdx * FAR_MOUNTAIN_STEP - farOffset, waterY);
+        for (let i = startFarIdx; i <= endFarIdx; i++) {
+            ctx.lineTo(i * FAR_MOUNTAIN_STEP - farOffset, waterY - FAR_MOUNTAIN_TABLE[i]);
         }
-        ctx.lineTo(endFarWx - farOffset, waterY);
+        ctx.lineTo(endFarIdx * FAR_MOUNTAIN_STEP - farOffset, waterY);
         ctx.closePath();
         ctx.fill();
 
-        // 2.2 中景林木丘陵与远方海湾岛屿剪影 (0.55x 视差，世界网格采样)
-        const midOffset = camX * 0.55;
-        const midStep = 12;
-        const startMidWx = Math.floor((midOffset - 20) / midStep) * midStep;
-        const endMidWx = midOffset + cw + 20 + midStep;
+        const startMidIdx = Math.max(0, Math.floor((midOffset - MID_MOUNTAIN_STEP) / MID_MOUNTAIN_STEP));
+        const endMidIdx = Math.min(
+            MID_MOUNTAIN_TABLE.length - 1,
+            Math.ceil((midOffset + cw + MID_MOUNTAIN_STEP) / MID_MOUNTAIN_STEP)
+        );
         ctx.fillStyle = theme.mountainMid;
         ctx.beginPath();
-        ctx.moveTo(startMidWx - midOffset, waterY);
-        for (let wx = startMidWx; wx <= endMidWx; wx += midStep) {
-            const sx = wx - midOffset;
-            const h = Math.sin(wx * 0.008 + 1.4) * 26 + Math.cos(wx * 0.021) * 14 + 30;
-            ctx.lineTo(sx, waterY - h);
+        ctx.moveTo(startMidIdx * MID_MOUNTAIN_STEP - midOffset, waterY);
+        for (let i = startMidIdx; i <= endMidIdx; i++) {
+            ctx.lineTo(i * MID_MOUNTAIN_STEP - midOffset, waterY - MID_MOUNTAIN_TABLE[i]);
         }
-        ctx.lineTo(endMidWx - midOffset, waterY);
+        ctx.lineTo(endMidIdx * MID_MOUNTAIN_STEP - midOffset, waterY);
         ctx.closePath();
         ctx.fill();
 
-        // 中景松林尖顶剪影装饰 (合批单次 fill)
         ctx.fillStyle = theme.mountainNear;
         ctx.beginPath();
-        for (let wx = 40; wx < 1700; wx += 55) {
-            const sx = wx - midOffset;
+        for (let i = 0; i < MID_TREES.length; i++) {
+            const tr = MID_TREES[i];
+            const sx = tr.wx - midOffset;
             if (sx < -40 || sx > cw + 40) continue;
-            const baseH = Math.sin(wx * 0.008 + 1.4) * 20 + 22;
-            const treeH = 18 + (wx % 3) * 6;
-            const ty = waterY - baseH;
-            ctx.moveTo(sx, ty - treeH);
+            const ty = waterY - tr.baseH;
+            ctx.moveTo(sx, ty - tr.treeH);
             ctx.lineTo(sx - 9, ty + 4);
             ctx.lineTo(sx + 9, ty + 4);
             ctx.closePath();
@@ -1541,13 +2391,55 @@
         ctx.fill();
     }
 
-    /**
-     * 第 3 层：湖面水体渐变、波光倒影、四大生态区水底色调过渡、水下环境鱼影
-     */
-    function renderWaterAndUnderwater(ctx, cw, ch, waterY, theme, camX, t, game) {
-        const waterH = ch - waterY;
+    const AMBIENT_BIOME_TINTS = [
+        'rgba(16, 185, 129, 0.22)',
+        'rgba(14, 165, 233, 0.22)',
+        'rgba(34, 211, 238, 0.24)',
+        'rgba(129, 140, 248, 0.26)'
+    ];
+    const ambientFishBuckets = [[], [], [], []];
 
-        // 3.1 基础水体垂直渐变 (缓存静态渐变对象)
+    function ensureTerrainGradients(ctx, waterY) {
+        const rc = scenePool.renderCache;
+        if (rc.terrainWaterY === waterY && rc.sandGrad && rc.grassGrad && rc.postGrad && rc.rockGrad) {
+            return rc;
+        }
+        const sandGrad = ctx.createLinearGradient(0, waterY - 26, 0, waterY + 32);
+        sandGrad.addColorStop(0, '#d97706');
+        sandGrad.addColorStop(0.5, '#b45309');
+        sandGrad.addColorStop(1, '#78350f');
+
+        const grassGrad = ctx.createLinearGradient(0, waterY - 36, 0, waterY - 8);
+        grassGrad.addColorStop(0, '#22c55e');
+        grassGrad.addColorStop(1, '#15803d');
+
+        const postGrad = ctx.createLinearGradient(0, waterY - 44, 0, waterY);
+        postGrad.addColorStop(0, '#92400e');
+        postGrad.addColorStop(1, '#451a03');
+
+        const rockGrad = ctx.createLinearGradient(0, waterY - 50, 0, waterY - 2);
+        rockGrad.addColorStop(0, '#047857');
+        rockGrad.addColorStop(0.35, '#334155');
+        rockGrad.addColorStop(1, '#1e293b');
+
+        rc.terrainWaterY = waterY;
+        rc.sandGrad = sandGrad;
+        rc.grassGrad = grassGrad;
+        rc.postGrad = postGrad;
+        rc.rockGrad = rockGrad;
+        return rc;
+    }
+
+    /**
+     * 第 3 层：湖面水体渐变、波光倒影、生态区水底色调过渡、水下环境鱼影
+     */
+    function renderWaterAndUnderwater(ctx, cw, ch, waterY, theme, camX, t, game, activeScene, weatherId) {
+        const waterH = ch - waterY;
+        const scene = activeScene || getCurrentSceneObj();
+        const sceneW = getSceneWidthVal(scene.id);
+        const perfTier = typeof WWF.getEffectivePerfTier === 'function' ? WWF.getEffectivePerfTier() : 0;
+
+        // 3.1 基础水体垂直渐变 (按视口高度与主题缓存)
         const waterKey = `${waterY}|${ch}|${theme.id}`;
         if (scenePool.renderCache.waterKey !== waterKey || !scenePool.renderCache.waterGrad) {
             const waterGrad = ctx.createLinearGradient(0, waterY, 0, ch);
@@ -1560,60 +2452,119 @@
         ctx.fillStyle = scenePool.renderCache.waterGrad;
         ctx.fillRect(0, waterY, cw, waterH);
 
-        // 3.2 四大生态区水底色调平滑过渡 (0..600 翠绿, 600..1200 蔚蓝, 1200..1800 翡翠青, 1800..2400 星渊紫)
-        for (const b of WWF.BIOMES) {
-            const sx = b.minX - camX;
-            const sw = b.maxX - b.minX;
-            if (sx + sw < -100 || sx > cw + 100) continue;
-            const biomeGrad = ctx.createLinearGradient(sx, waterY, sx + sw, waterY);
-            biomeGrad.addColorStop(0, 'rgba(0,0,0,0)');
-            biomeGrad.addColorStop(0.2, b.waterTint);
-            biomeGrad.addColorStop(0.8, b.waterTint);
-            biomeGrad.addColorStop(1, 'rgba(0,0,0,0)');
-            ctx.fillStyle = biomeGrad;
-            ctx.fillRect(Math.max(0, sx - 60), waterY, sw + 120, waterH);
+        // 3.2 生态区水底色调平滑过渡 (零每帧梯度分配)
+        if (scene.id === 'reed_channel') {
+            const reedLeft = Math.max(0, -camX);
+            const reedRight = Math.min(cw, 420 - camX);
+            if (reedRight > reedLeft) {
+                ctx.fillStyle = 'rgba(16, 185, 129, 0.14)';
+                ctx.fillRect(reedLeft, waterY, reedRight - reedLeft, waterH);
+            }
+            const chanLeft = Math.max(0, 420 - camX);
+            const chanRight = cw;
+            if (chanRight > chanLeft) {
+                ctx.fillStyle = 'rgba(6, 182, 212, 0.16)';
+                ctx.fillRect(chanLeft, waterY, chanRight - chanLeft, waterH);
+            }
+            const poolLeft = Math.max(0, 560 - camX);
+            const poolRight = Math.min(cw, 800 - camX);
+            if (poolRight > poolLeft) {
+                ctx.fillStyle = 'rgba(52, 211, 153, 0.14)';
+                ctx.fillRect(poolLeft, waterY, poolRight - poolLeft, waterH);
+            }
+        } else {
+            const bwKey = `${scene.id}|${sceneW}`;
+            if (scenePool.renderCache.biomeWaterKey !== bwKey || !scenePool.renderCache.biomeWaterGrad) {
+                const bg = ctx.createLinearGradient(0, 0, sceneW, 0);
+                const biomes = WWF.BIOMES || [];
+                for (let i = 0; i < biomes.length; i++) {
+                    const b = biomes[i];
+                    const span = Math.max(1, b.maxX - b.minX);
+                    const a = clamp((b.minX + span * 0.18) / sceneW, 0, 1);
+                    const c = clamp((b.maxX - span * 0.18) / sceneW, a, 1);
+                    bg.addColorStop(a, b.waterTint);
+                    if (c > a) bg.addColorStop(c, b.waterTint);
+                }
+                scenePool.renderCache.biomeWaterKey = bwKey;
+                scenePool.renderCache.biomeWaterGrad = bg;
+            }
+            ctx.save();
+            ctx.translate(-camX, 0);
+            ctx.fillStyle = scenePool.renderCache.biomeWaterGrad;
+            ctx.fillRect(camX, waterY, cw, waterH);
+            ctx.restore();
+
+            if (camX + cw > 1880) {
+                const abyssCenterX = 2130 - camX;
+                drawGlowSprite(ctx, 'purple', abyssCenterX, ch - 20, 240, 0.42);
+                drawGlowSprite(ctx, 'sky', abyssCenterX, ch - 20, 160, 0.25);
+            }
         }
 
-        // 黄金鱼潮水体流光加持
+        // 黄金鱼潮水体流光加持 (缓存渐变 + globalAlpha 脉动)
         if (game.goldenTideTimer > 0) {
+            const gtKey = `${waterY}|${ch}`;
+            if (scenePool.renderCache.goldTideKey !== gtKey || !scenePool.renderCache.goldTideGrad) {
+                const gg = ctx.createLinearGradient(0, waterY, 0, ch);
+                gg.addColorStop(0, 'rgba(250, 204, 21, 1)');
+                gg.addColorStop(0.6, 'rgba(245, 158, 11, 0.7)');
+                gg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+                scenePool.renderCache.goldTideKey = gtKey;
+                scenePool.renderCache.goldTideGrad = gg;
+            }
             const pulse = 0.14 + 0.06 * Math.sin(t * 4);
-            const goldGrad = ctx.createLinearGradient(0, waterY, 0, ch);
-            goldGrad.addColorStop(0, `rgba(250, 204, 21, ${pulse})`);
-            goldGrad.addColorStop(0.6, `rgba(245, 158, 11, ${pulse * 0.7})`);
-            goldGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-            ctx.fillStyle = goldGrad;
+            ctx.save();
+            ctx.globalAlpha = pulse;
+            ctx.fillStyle = scenePool.renderCache.goldTideGrad;
             ctx.fillRect(0, waterY, cw, waterH);
+            ctx.restore();
         }
 
-        // 3.3 水下阳光丁达尔光束
-        ctx.save();
-        for (let i = 0; i < 6; i++) {
-            const rayWorldX = 220 + i * 380 + Math.sin(t * 0.6 + i) * 25;
-            const rx = rayWorldX - camX;
-            if (rx < -150 || rx > cw + 150) continue;
-            const rayGrad = ctx.createLinearGradient(rx, waterY, rx + 70, ch);
-            rayGrad.addColorStop(0, theme.reflection);
-            rayGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-            ctx.fillStyle = rayGrad;
-            ctx.beginPath();
-            ctx.moveTo(rx - 22, waterY);
-            ctx.lineTo(rx + 28, waterY);
-            ctx.lineTo(rx + 105, ch);
-            ctx.lineTo(rx + 20, ch);
-            ctx.closePath();
-            ctx.fill();
+        // 3.3 水下阳光丁达尔光束 (增量平移复用单一渐变，极速档降数量)
+        if (perfTier < 2 && weatherId !== 'storm') {
+            const rayKey = `${waterY}|${ch}|${theme.id}`;
+            if (scenePool.renderCache.rayKey !== rayKey || !scenePool.renderCache.rayGrad) {
+                const rg = ctx.createLinearGradient(0, waterY, 70, ch);
+                rg.addColorStop(0, theme.reflection);
+                rg.addColorStop(1, 'rgba(255, 255, 255, 0)');
+                scenePool.renderCache.rayKey = rayKey;
+                scenePool.renderCache.rayGrad = rg;
+            }
+            const rayCount = perfTier === 1 ? 2 : 4;
+            const raySpacing = Math.round((sceneW - 360) / Math.max(1, rayCount));
+            let curTransX = 0;
+            ctx.save();
+            ctx.fillStyle = scenePool.renderCache.rayGrad;
+            for (let i = 0; i < rayCount; i++) {
+                const rayWorldX = 220 + i * raySpacing + Math.sin(t * 0.6 + i) * 25;
+                if (rayWorldX > sceneW + 60) continue;
+                const rx = rayWorldX - camX;
+                if (rx < -150 || rx > cw + 150) continue;
+                const dx = rx - curTransX;
+                if (dx !== 0) {
+                    ctx.translate(dx, 0);
+                    curTransX = rx;
+                }
+                ctx.beginPath();
+                ctx.moveTo(-22, waterY);
+                ctx.lineTo(28, waterY);
+                ctx.lineTo(105, ch);
+                ctx.lineTo(20, ch);
+                ctx.closePath();
+                ctx.fill();
+            }
+            ctx.restore();
         }
-        ctx.restore();
 
-        // 3.4 水面动态波光倒影线条 (全屏幕合批单次 stroke)
-        ctx.save();
+        // 3.4 水面动态波光倒影线条 (按性能档控密度，全屏幕合批单次 stroke)
+        const shimmerRows = perfTier >= 1 ? 4 : 8;
         ctx.strokeStyle = theme.reflection;
         ctx.lineWidth = 1.4;
         ctx.beginPath();
-        for (let row = 0; row < 16; row++) {
-            const ry = waterY + 6 + row * (waterH / 17);
-            const waveLen = 26 + row * 4;
-            for (let wx = 40; wx < WWF.WORLD_WIDTH; wx += 145) {
+        for (let row = 0; row < shimmerRows; row++) {
+            const ry = waterY + 8 + row * (waterH / (shimmerRows + 1));
+            const waveLen = 30 + row * 6;
+            for (let wx = 40; wx < sceneW; wx += 190) {
                 const sx = wx - camX + Math.sin(t * 1.8 + row + wx * 0.01) * 14;
                 if (sx < -60 || sx > cw + 60) continue;
                 ctx.moveTo(sx, ry);
@@ -1621,38 +2572,52 @@
             }
         }
         ctx.stroke();
-        ctx.restore();
 
-        // 3.5 水下环境鱼影游动
-        ctx.save();
-        for (const f of scenePool.ambientFishes) {
+        // 3.5 水下环境鱼影游动 (按颜色分桶合批绘制，最多 4 次 fill)
+        ambientFishBuckets[0].length = 0;
+        ambientFishBuckets[1].length = 0;
+        ambientFishBuckets[2].length = 0;
+        ambientFishBuckets[3].length = 0;
+        const isGoldenTide = game.goldenTideTimer > 0;
+        for (let i = 0; i < scenePool.ambientFishes.length; i++) {
+            const f = scenePool.ambientFishes[i];
+            if (scene.id === 'reed_channel' && f.worldX > sceneW - 25) continue;
             const sx = f.worldX - camX;
             if (sx < -50 || sx > cw + 50) continue;
-            const sy = f.y || (waterY + 50);
-            const rawDir = typeof f.visualDir === 'number' ? f.visualDir : (f.speed >= 0 ? 1 : -1);
-            const dir = rawDir >= 0 ? Math.max(0.25, rawDir) : Math.min(-0.25, rawDir);
-            const wag = Math.sin(f.phase) * 3.5;
-
-            ctx.save();
-            ctx.translate(sx, sy);
-            ctx.scale(dir, 1);
-            ctx.fillStyle = game.goldenTideTimer > 0 ? 'rgba(253, 224, 71, 0.26)' : f.tint;
-
-            // 鱼身
-            ctx.beginPath();
-            ctx.ellipse(0, 0, f.size, f.size * 0.42, 0, 0, Math.PI * 2);
-            ctx.fill();
-
-            // 摆动鱼尾
-            ctx.beginPath();
-            ctx.moveTo(-f.size * 0.85, 0);
-            ctx.lineTo(-f.size * 1.45, -f.size * 0.42 + wag);
-            ctx.lineTo(-f.size * 1.45, f.size * 0.42 + wag);
-            ctx.closePath();
-            ctx.fill();
-            ctx.restore();
+            if (isGoldenTide) {
+                ambientFishBuckets[0].push(f);
+            } else {
+                const bIdx = clamp(f.biomeIndex || 0, 0, 3);
+                ambientFishBuckets[bIdx].push(f);
+            }
         }
-        ctx.restore();
+        for (let b = 0; b < 4; b++) {
+            const bucket = ambientFishBuckets[b];
+            if (bucket.length === 0) continue;
+            ctx.fillStyle = isGoldenTide ? 'rgba(253, 224, 71, 0.26)' : (bucket[0].tint || AMBIENT_BIOME_TINTS[b]);
+            ctx.beginPath();
+            for (let i = 0; i < bucket.length; i++) {
+                const f = bucket[i];
+                const sx = f.worldX - camX;
+                const sy = f.y || (waterY + 50);
+                const rawDir = typeof f.visualDir === 'number' ? f.visualDir : (f.speed >= 0 ? 1 : -1);
+                const dir = rawDir >= 0 ? Math.max(0.25, rawDir) : Math.min(-0.25, rawDir);
+                const rx = f.size * Math.abs(dir);
+                const ry = f.size * 0.42;
+                const wag = Math.sin(f.phase) * 3.5;
+
+                ctx.moveTo(sx + rx, sy);
+                ctx.ellipse(sx, sy, rx, ry, 0, 0, Math.PI * 2);
+
+                const tailTipX = sx - f.size * 0.85 * dir;
+                const tailBackX = sx - f.size * 1.45 * dir;
+                ctx.moveTo(tailTipX, sy);
+                ctx.lineTo(tailBackX, sy - ry + wag);
+                ctx.lineTo(tailBackX, sy + ry + wag);
+                ctx.closePath();
+            }
+            ctx.fill();
+        }
 
         // 水面交界高光亮线
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
@@ -1664,14 +2629,413 @@
     }
 
     /**
-     * 第 4 层：2400px 世界坐标下的四大标志性地貌景观
+     * 共享地标绘制：芦苇拱门 / 航标灯柱与切区提示牌 (无 shadowBlur)
+     */
+    function renderChannelPortalGate(ctx, cw, waterY, camX, t, worldX, labelText, isActive, isNight) {
+        const sx = worldX - camX;
+        if (sx < -130 || sx > cw + 130) return;
+
+        ctx.save();
+
+        ctx.fillStyle = 'rgba(20, 83, 45, 0.36)';
+        ctx.fillRect(sx - 27, waterY, 7, 26);
+        ctx.fillRect(sx + 20, waterY, 7, 26);
+
+        ctx.strokeStyle = '#78350f';
+        ctx.lineWidth = 5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(sx - 24, waterY + 6);
+        ctx.lineTo(sx - 20, waterY - 62);
+        ctx.moveTo(sx + 24, waterY + 6);
+        ctx.lineTo(sx + 20, waterY - 62);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#a16207';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(sx - 23, waterY - 60);
+        ctx.quadraticCurveTo(sx, waterY - 78, sx + 23, waterY - 60);
+        ctx.stroke();
+
+        ctx.fillStyle = '#fbbf24';
+        ctx.fillRect(sx - 24, waterY - 48, 7, 3);
+        ctx.fillRect(sx + 17, waterY - 48, 7, 3);
+
+        // 缠绕在拱柱上的翠绿芦苇 (随风轻摆，单路径合批)
+        const sway = Math.sin(t * 2.2 + worldX * 0.02) * 3.5;
+        ctx.strokeStyle = '#16a34a';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(sx - 22, waterY - 24);
+        ctx.quadraticCurveTo(sx - 31 + sway, waterY - 46, sx - 25 + sway, waterY - 68);
+        ctx.moveTo(sx + 22, waterY - 24);
+        ctx.quadraticCurveTo(sx + 31 + sway, waterY - 46, sx + 25 + sway, waterY - 68);
+        ctx.stroke();
+
+        // 2. 右侧航标灯柱与预渲染辉光贴图
+        const lampX = sx + 22;
+        const lampY = waterY - 54;
+        const pulse = 0.72 + 0.28 * Math.sin(t * 3.6 + worldX * 0.01);
+        const glowR = isActive ? 34 : (isNight ? 28 : 20);
+        drawGlowSprite(ctx, 'emerald', lampX, lampY, glowR, (isActive ? 0.90 : 0.66) * pulse);
+
+        ctx.fillStyle = isActive ? '#6ee7b7' : '#5eead4';
+        ctx.beginPath();
+        ctx.roundRect(lampX - 4, lampY - 5, 8, 10, 3);
+        ctx.fill();
+
+        // 3. 激活态水面波圈提示
+        if (isActive) {
+            ctx.strokeStyle = `rgba(110, 231, 183, ${(0.45 + 0.35 * pulse).toFixed(2)})`;
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.ellipse(sx, waterY + 6, 36 + pulse * 6, 7.5, 0, 0, Math.PI * 2);
+            ctx.stroke();
+        }
+
+        // 4. 预渲染航道木牌贴图
+        const isWideLabel = labelText.length > 6;
+        drawBadgeSprite(
+            ctx,
+            `portal_${labelText}_${isActive ? '1' : '0'}`,
+            labelText,
+            sx,
+            waterY - 94,
+            {
+                w: isWideLabel ? 112 : 90,
+                h: 20,
+                radius: 6,
+                bg: isActive ? 'rgba(6, 78, 59, 0.92)' : 'rgba(15, 23, 42, 0.84)',
+                border: isActive ? '#6ee7b7' : 'rgba(94, 234, 212, 0.65)',
+                fg: isActive ? '#ecfdf5' : '#ccfbf1',
+                lineWidth: isActive ? 1.8 : 1.2,
+                font: 'bold 11px sans-serif'
+            }
+        );
+
+        ctx.restore();
+    }
+
+    /**
+     * 共享地标绘制：湖心岛西/东木栈码头、灯标与码头牌 (直接矢量绘制 + 预渲染灯标/牌贴图)
+     */
+    function renderIsletDock(ctx, cw, waterY, camX, t, dockWorldX, side, signText, isActive, isNight) {
+        const sx = dockWorldX - camX;
+        if (sx < -120 || sx > cw + 120) return;
+
+        ctx.save();
+        const deckY = waterY - 24;
+        const deckLeft = sx - 28;
+        const deckRight = sx + 28;
+
+        ctx.fillStyle = '#78350f';
+        ctx.beginPath();
+        if (side === 'west') {
+            ctx.moveTo(sx + 18, deckY);
+            ctx.lineTo(sx + 50, waterY - 38);
+            ctx.lineTo(sx + 50, waterY - 31);
+            ctx.lineTo(sx + 18, deckY + 7);
+        } else {
+            ctx.moveTo(sx - 50, waterY - 38);
+            ctx.lineTo(sx - 18, deckY);
+            ctx.lineTo(sx - 18, deckY + 7);
+            ctx.lineTo(sx - 50, waterY - 31);
+        }
+        ctx.closePath();
+        ctx.fill();
+
+        const posts = [deckLeft + 7, sx, deckRight - 7];
+        for (let i = 0; i < posts.length; i++) {
+            const px = posts[i];
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.36)';
+            ctx.fillRect(px - 4, waterY, 8, 28);
+            ctx.fillStyle = '#5c2d16';
+            ctx.fillRect(px - 4, deckY - 6, 8, waterY - deckY + 10);
+        }
+
+        ctx.fillStyle = '#92400e';
+        ctx.fillRect(deckLeft, deckY, 56, 8);
+        ctx.fillStyle = '#d97706';
+        ctx.fillRect(deckLeft, deckY - 2, 56, 3);
+        ctx.fillStyle = '#451a03';
+        for (let bx = deckLeft + 8; bx < deckRight; bx += 11) {
+            ctx.fillRect(bx, deckY - 2, 1.5, 9);
+        }
+
+        const bollardX = side === 'west' ? deckLeft + 9 : deckRight - 9;
+        ctx.fillStyle = '#451a03';
+        ctx.fillRect(bollardX - 3, deckY - 11, 6, 10);
+        ctx.fillStyle = '#fbbf24';
+        ctx.fillRect(bollardX - 4, deckY - 11, 8, 2.5);
+
+        const lampPostX = side === 'west' ? deckLeft + 18 : deckRight - 18;
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(lampPostX - 2, deckY - 34, 4, 32);
+
+        // 4. 蓝青 / 暖黄双色航标灯脉冲光晕
+        const lampY = deckY - 34;
+        const glowR = isActive ? 28 : (isNight ? 24 : 18);
+        const pulse = 0.78 + 0.22 * Math.sin(t * 3.2 + (side === 'west' ? 0 : 1.7));
+        drawGlowSprite(ctx, side === 'west' ? 'sky' : 'amber', lampPostX, lampY, glowR, 0.90 * pulse);
+
+        ctx.fillStyle = side === 'west' ? '#38bdf8' : '#fde047';
+        ctx.beginPath();
+        ctx.arc(lampPostX, lampY, 4.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 5. 预渲染码头牌（西码头 / 东码头）
+        drawBadgeSprite(
+            ctx,
+            `dock_${side}_${isActive ? '1' : '0'}`,
+            signText,
+            sx,
+            deckY - 56,
+            {
+                w: 46,
+                h: 17,
+                radius: 5,
+                bg: isActive ? 'rgba(8, 47, 73, 0.92)' : 'rgba(15, 23, 42, 0.85)',
+                border: isActive ? '#38bdf8' : 'rgba(251, 191, 36, 0.65)',
+                fg: isActive ? '#e0f2fe' : '#fef3c7',
+                lineWidth: isActive ? 1.6 : 1.1,
+                font: 'bold 10px sans-serif'
+            }
+        );
+
+        ctx.restore();
+    }
+
+    /**
+     * 共享粒子渲染：环境萤火虫/星尘微光 (按色彩分 2 桶合批绘制)
+     */
+    function renderFireflies(ctx, cw, waterY, camX, t, maxWorldX, isNight, sceneId) {
+        const perfTier = typeof WWF.getEffectivePerfTier === 'function' ? WWF.getEffectivePerfTier() : 0;
+        if (!isNight && sceneId !== 'reed_channel' && perfTier >= 1) return;
+
+        const pulseAlpha = 0.45 + 0.40 * Math.sin(t * 2.8);
+        ctx.save();
+        ctx.globalAlpha = pulseAlpha;
+        for (let bucketIdx = 0; bucketIdx < 2; bucketIdx++) {
+            const targetColor = bucketIdx === 0 ? '#fde047' : '#38bdf8';
+            ctx.fillStyle = targetColor;
+            ctx.beginPath();
+            let hasAny = false;
+            for (let i = 0; i < scenePool.fireflies.length; i++) {
+                const ff = scenePool.fireflies[i];
+                if (ff.color !== targetColor) continue;
+                if (maxWorldX && ff.worldX > maxWorldX) continue;
+                const fx = ff.worldX - camX;
+                if (fx < -20 || fx > cw + 20) continue;
+                const fy = waterY + ff.yOffset + Math.sin(t * 2.2 + ff.phase) * 8;
+                hasAny = true;
+                ctx.moveTo(fx + 2.2, fy);
+                ctx.arc(fx, fy, 2.2, 0, Math.PI * 2);
+            }
+            if (hasAny) ctx.fill();
+        }
+        ctx.restore();
+    }
+
+    /**
+     * 第 4 层（芦苇水道）：两岸芦苇丛、水道水色、西/东出口航标门与中央幽芦秘潭标记
+     */
+    function renderReedChannelLandmarks(ctx, cw, ch, waterY, theme, camX, t) {
+        const curPx = getPlayerXVal();
+        const activePortal = getPortalAt(curPx, 'reed_channel');
+        const inHiddenPool = curPx >= 560 && curPx <= 800;
+
+        // 1. 水下摇曳翠绿深水草 (合批绘制)
+        ctx.save();
+        ctx.strokeStyle = 'rgba(16, 185, 129, 0.38)';
+        ctx.lineWidth = 3;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        for (let wx = 30; wx <= 1330; wx += 44) {
+            const sx = wx - camX;
+            if (sx < -40 || sx > cw + 40) continue;
+            const sway = Math.sin(t * 2.0 + wx * 0.045) * 9;
+            ctx.moveTo(sx, ch);
+            ctx.quadraticCurveTo(sx + sway, ch - 46, sx - sway * 0.9, ch - 88 - (wx % 28));
+        }
+        ctx.stroke();
+        ctx.restore();
+
+        // 2. 水道远岸与两端深泥水草堤岸
+        ctx.save();
+        const bankLeft = -camX;
+        const bankWidth = 1360;
+        ctx.fillStyle = '#064e3b';
+        ctx.fillRect(bankLeft, waterY - 18, bankWidth, 22);
+        ctx.fillStyle = '#15803d';
+        ctx.fillRect(bankLeft, waterY - 22, bankWidth, 7);
+
+        ctx.fillStyle = '#3f2e1e';
+        if (camX < 180) {
+            ctx.beginPath();
+            ctx.moveTo(-camX, waterY - 26);
+            ctx.lineTo(95 - camX, waterY - 12);
+            ctx.lineTo(105 - camX, waterY + 12);
+            ctx.lineTo(-camX, waterY + 20);
+            ctx.closePath();
+            ctx.fill();
+        }
+        if (camX + cw > 1200) {
+            ctx.beginPath();
+            ctx.moveTo(1360 - camX, waterY - 26);
+            ctx.lineTo(1265 - camX, waterY - 12);
+            ctx.lineTo(1255 - camX, waterY + 12);
+            ctx.lineTo(1360 - camX, waterY + 20);
+            ctx.closePath();
+            ctx.fill();
+        }
+
+        // 3. 成片摇曳高大芦苇与蒲棒 (合批茎秆 + 蒲棒)
+        ctx.strokeStyle = '#16a34a';
+        ctx.lineWidth = 2.1;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        for (let wx = 20; wx <= 1340; wx += 36) {
+            const sx = wx - camX;
+            if (sx < -40 || sx > cw + 40) continue;
+            const h = 38 + ((wx * 7) % 24);
+            const sway = Math.sin(t * 2.1 + wx * 0.03) * 7;
+            const baseY = waterY - 12;
+            ctx.moveTo(sx, baseY);
+            ctx.quadraticCurveTo(sx + sway * 0.5, baseY - h * 0.5, sx + sway, baseY - h);
+            ctx.moveTo(sx + 6, baseY);
+            ctx.quadraticCurveTo(sx + 2 + sway * 0.4, baseY - h * 0.4, sx - 5 + sway * 0.7, baseY - h * 0.72);
+        }
+        ctx.stroke();
+
+        ctx.strokeStyle = '#78350f';
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        for (let wx = 20; wx <= 1340; wx += 72) {
+            const sx = wx - camX;
+            if (sx < -40 || sx > cw + 40) continue;
+            const h = 38 + ((wx * 7) % 24);
+            const sway = Math.sin(t * 2.1 + wx * 0.03) * 7;
+            const baseY = waterY - 12;
+            ctx.moveTo(sx + sway * 0.72, baseY - h * 0.72);
+            ctx.lineTo(sx + sway * 0.92, baseY - h * 0.92);
+        }
+        ctx.stroke();
+
+        // 沿途漂浮荷叶与睡莲
+        const channelLilies = [190, 310, 445, 550, 815, 960, 1085];
+        for (let i = 0; i < channelLilies.length; i++) {
+            const lx = channelLilies[i] - camX;
+            if (lx < -36 || lx > cw + 36) continue;
+            const ly = waterY + 6 + (i % 2) * 4 + Math.sin(t * 2 + i) * 1.4;
+            ctx.fillStyle = '#15803d';
+            ctx.beginPath();
+            ctx.ellipse(lx, ly, 14, 4.8, 0, 0.25, Math.PI * 1.9);
+            ctx.lineTo(lx, ly);
+            ctx.closePath();
+            ctx.fill();
+            if (i % 2 === 1) {
+                ctx.fillStyle = '#fbcfe8';
+                ctx.beginPath();
+                ctx.arc(lx, ly - 2.5, 3.6, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+        ctx.restore();
+
+        // 4. 中央隐藏钓位标记：✨ 幽芦秘潭 (x = 680, 范围 560..800，使用预渲染辉光与木牌贴图)
+        const poolCenterSx = 680 - camX;
+        if (poolCenterSx > -180 && poolCenterSx < cw + 180) {
+            ctx.save();
+            const pulse = 0.65 + 0.35 * Math.sin(t * 2.8);
+            ctx.save();
+            ctx.translate(poolCenterSx, waterY + 8);
+            ctx.scale(1, 0.28);
+            drawGlowSprite(ctx, 'emerald', 0, 0, 92, (inHiddenPool ? 0.56 : 0.38) * pulse);
+            ctx.restore();
+
+            ctx.strokeStyle = inHiddenPool ? `rgba(253, 224, 71, ${(0.55 + 0.3 * pulse).toFixed(2)})` : 'rgba(110, 231, 183, 0.45)';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.ellipse(poolCenterSx, waterY + 6, 48 + pulse * 10, 10 + pulse * 2, 0, 0, Math.PI * 2);
+            ctx.ellipse(poolCenterSx, waterY + 6, 76 - pulse * 6, 15, 0, 0, Math.PI * 2);
+            ctx.stroke();
+
+            const buoyY = waterY - 2 + Math.sin(t * 2.2) * 2;
+            ctx.fillStyle = '#065f46';
+            ctx.beginPath();
+            ctx.ellipse(poolCenterSx, buoyY + 4, 15, 5, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#64748b';
+            ctx.fillRect(poolCenterSx - 4, buoyY - 12, 8, 12);
+            ctx.fillStyle = '#fde047';
+            ctx.beginPath();
+            ctx.arc(poolCenterSx, buoyY - 15, 4.2, 0, Math.PI * 2);
+            ctx.fill();
+
+            for (let i = 0; i < 4; i++) {
+                const ang = t * 1.6 + i * (Math.PI * 0.5);
+                const mx = poolCenterSx + Math.cos(ang) * 32;
+                const my = waterY - 16 + Math.sin(ang) * 7;
+                ctx.fillStyle = i % 2 === 0 ? '#fde047' : '#6ee7b7';
+                ctx.beginPath();
+                ctx.arc(mx, my, 1.8, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            drawBadgeSprite(
+                ctx,
+                `hidden_pool_${inHiddenPool ? '1' : '0'}`,
+                '✨ 幽芦秘潭',
+                poolCenterSx,
+                waterY - 52,
+                {
+                    w: 92,
+                    h: 20,
+                    radius: 8,
+                    bg: inHiddenPool ? 'rgba(6, 78, 59, 0.90)' : 'rgba(15, 23, 42, 0.85)',
+                    border: inHiddenPool ? '#fde047' : 'rgba(110, 231, 183, 0.65)',
+                    fg: inHiddenPool ? '#fef08a' : '#a7f3d0',
+                    lineWidth: inHiddenPool ? 1.8 : 1.2,
+                    font: 'bold 11px sans-serif'
+                }
+            );
+            ctx.restore();
+        }
+
+        // 5. 西出口航标门 (x = 110) 与 东出口航标门 (x = 1235)
+        renderChannelPortalGate(
+            ctx, cw, waterY, camX, t, 110,
+            '← 返回芦苇浅滩',
+            Boolean(activePortal && activePortal.id === 'portal_channel_to_main_west'),
+            theme.isNight
+        );
+        renderChannelPortalGate(
+            ctx, cw, waterY, camX, t, 1235,
+            '返回湖心岛东侧 →',
+            Boolean(activePortal && activePortal.id === 'portal_channel_to_main_east'),
+            theme.isNight
+        );
+
+        // 6. 水道流萤
+        renderFireflies(ctx, cw, waterY, camX, t, 1360, theme.isNight, 'reed_channel');
+    }
+
+    /**
+     * 第 4 层（微风主湖）：2400px 世界坐标下的四大标志性地貌景观、双码头与水道入口
      */
     function renderBiomeLandmarks(ctx, cw, ch, waterY, theme, camX, t) {
+        const curPx = getPlayerXVal();
+        const activePortal = getPortalAt(curPx, 'main_lake');
+        const activeDock = WWF.player ? getDockAt(curPx, Boolean(WWF.player.inBoat), 'main_lake') : null;
+        const perfTier = typeof WWF.getEffectivePerfTier === 'function' ? WWF.getEffectivePerfTier() : 0;
+        const rc = ensureTerrainGradients(ctx, waterY);
+
         // --------------------------------------------------------------------
-        // 生态 0：芦苇浅滩 (0..600) —— 暖沙草坡河岸、摇曳高大蒲草芦苇、漂浮荷叶睡莲
+        // 生态 0：芦苇浅滩 (0..600)
         // --------------------------------------------------------------------
         if (camX < 720) {
-            // 水下浅滩鹅卵石与嫩绿水草 (合批绘制)
+            // 水下浅滩水草 (合批绘制)
             ctx.save();
             ctx.strokeStyle = 'rgba(16, 185, 129, 0.38)';
             ctx.lineWidth = 3;
@@ -1687,23 +3051,8 @@
             ctx.stroke();
             ctx.restore();
 
-            // 倾斜的暖沙与翠绿草坡河岸 (0..600，缓存静态渐变)
             ctx.save();
-            if (scenePool.renderCache.terrainWaterY !== waterY || !scenePool.renderCache.sandGrad || !scenePool.renderCache.grassGrad) {
-                const sandGrad = ctx.createLinearGradient(0, waterY - 26, 0, waterY + 32);
-                sandGrad.addColorStop(0, '#d97706');
-                sandGrad.addColorStop(0.5, '#b45309');
-                sandGrad.addColorStop(1, '#78350f');
-                const grassGrad = ctx.createLinearGradient(0, waterY - 36, 0, waterY - 8);
-                grassGrad.addColorStop(0, '#22c55e');
-                grassGrad.addColorStop(1, '#15803d');
-                scenePool.renderCache.terrainWaterY = waterY;
-                scenePool.renderCache.sandGrad = sandGrad;
-                scenePool.renderCache.grassGrad = grassGrad;
-            }
-
-            // 下层暖沙河床护坡
-            ctx.fillStyle = scenePool.renderCache.sandGrad;
+            ctx.fillStyle = rc.sandGrad;
             ctx.beginPath();
             ctx.moveTo(-camX, waterY - 26);
             ctx.lineTo(460 - camX, waterY - 18);
@@ -1712,8 +3061,7 @@
             ctx.closePath();
             ctx.fill();
 
-            // 上层丰茂草坡表面
-            ctx.fillStyle = scenePool.renderCache.grassGrad;
+            ctx.fillStyle = rc.grassGrad;
             ctx.beginPath();
             ctx.moveTo(-camX, waterY - 28);
             ctx.lineTo(460 - camX, waterY - 18);
@@ -1724,42 +3072,50 @@
             ctx.closePath();
             ctx.fill();
 
-            // 成簇随风摇曳的高大蒲草与芦苇
+            // 成簇随风摇曳的高大蒲草与芦苇 (3 次合批 stroke)
             const reedPositions = [35, 75, 125, 165, 220, 265, 360, 410, 495, 535];
+            ctx.lineCap = 'round';
+            ctx.strokeStyle = '#16a34a';
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
             for (let i = 0; i < reedPositions.length; i++) {
                 const rx = reedPositions[i] - camX;
                 if (rx < -40 || rx > cw + 40) continue;
-                const baseY = getCharacterFootY(reedPositions[i], false) + 2;
+                const baseY = getCharacterFootY(reedPositions[i], false, 'main_lake') + 2;
                 const h = 42 + (i % 3) * 12;
                 const sway = Math.sin(t * 2.1 + i * 0.9) * 8;
-
-                // 芦苇叶与茎秆
-                ctx.strokeStyle = '#16a34a';
-                ctx.lineWidth = 2.2;
-                ctx.beginPath();
                 ctx.moveTo(rx, baseY);
                 ctx.quadraticCurveTo(rx + sway * 0.5, baseY - h * 0.5, rx + sway, baseY - h);
-                ctx.stroke();
+            }
+            ctx.stroke();
 
-                // 侧边草叶
-                ctx.strokeStyle = '#4ade80';
-                ctx.lineWidth = 1.6;
-                ctx.beginPath();
+            ctx.strokeStyle = '#4ade80';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            for (let i = 0; i < reedPositions.length; i++) {
+                const rx = reedPositions[i] - camX;
+                if (rx < -40 || rx > cw + 40) continue;
+                const baseY = getCharacterFootY(reedPositions[i], false, 'main_lake') + 2;
+                const h = 42 + (i % 3) * 12;
+                const sway = Math.sin(t * 2.1 + i * 0.9) * 8;
                 ctx.moveTo(rx, baseY);
                 ctx.quadraticCurveTo(rx - 8 + sway * 0.4, baseY - h * 0.4, rx - 12 + sway * 0.7, baseY - h * 0.65);
-                ctx.stroke();
-
-                // 棕色蒲棒
-                if (i % 2 === 0) {
-                    ctx.strokeStyle = '#78350f';
-                    ctx.lineWidth = 5.5;
-                    ctx.lineCap = 'round';
-                    ctx.beginPath();
-                    ctx.moveTo(rx + sway * 0.72, baseY - h * 0.72);
-                    ctx.lineTo(rx + sway * 0.92, baseY - h * 0.92);
-                    ctx.stroke();
-                }
             }
+            ctx.stroke();
+
+            ctx.strokeStyle = '#78350f';
+            ctx.lineWidth = 5.5;
+            ctx.beginPath();
+            for (let i = 0; i < reedPositions.length; i += 2) {
+                const rx = reedPositions[i] - camX;
+                if (rx < -40 || rx > cw + 40) continue;
+                const baseY = getCharacterFootY(reedPositions[i], false, 'main_lake') + 2;
+                const h = 42 + (i % 3) * 12;
+                const sway = Math.sin(t * 2.1 + i * 0.9) * 8;
+                ctx.moveTo(rx + sway * 0.72, baseY - h * 0.72);
+                ctx.lineTo(rx + sway * 0.92, baseY - h * 0.92);
+            }
+            ctx.stroke();
 
             // 漂浮荷叶与盛开睡莲
             const lilies = [190, 285, 445, 560, 625];
@@ -1768,7 +3124,6 @@
                 if (lx < -40 || lx > cw + 40) continue;
                 const ly = waterY + 5 + (i % 2) * 5 + Math.sin(t * 2 + i) * 1.5;
 
-                // 碧绿荷叶
                 ctx.fillStyle = '#16a34a';
                 ctx.beginPath();
                 ctx.ellipse(lx, ly, 16, 5.5, 0, 0.2, Math.PI * 1.95);
@@ -1776,7 +3131,6 @@
                 ctx.closePath();
                 ctx.fill();
 
-                // 粉白睡莲花朵
                 if (i % 2 === 0) {
                     ctx.fillStyle = '#fbcfe8';
                     for (let p = -1; p <= 1; p++) {
@@ -1794,36 +3148,24 @@
         }
 
         // --------------------------------------------------------------------
-        // 生态 1：微风木栈桥 (600..1200) —— 木桩与长栈桥、暖光风灯、渔具木箱与救生圈
+        // 生态 1：微风木栈桥 (600..1200)
         // --------------------------------------------------------------------
         if (camX > -cw && camX < 1350) {
             ctx.save();
+            const deckY = waterY - 18;
             const pierStart = 575;
             const pierEnd = 1188;
-            const deckY = waterY - 18;
 
-            // 水下与水上支撑粗木桩
             for (let px = 600; px <= 1170; px += 95) {
                 const sx = px - camX;
                 if (sx < -30 || sx > cw + 30) continue;
-
-                // 水下木桩暗影
                 ctx.fillStyle = 'rgba(41, 27, 18, 0.45)';
                 ctx.fillRect(sx - 6, waterY, 12, 48);
-
-                // 水上木桩
-                const postGrad = ctx.createLinearGradient(sx - 6, deckY - 26, sx + 6, waterY);
-                postGrad.addColorStop(0, '#92400e');
-                postGrad.addColorStop(1, '#451a03');
-                ctx.fillStyle = postGrad;
+                ctx.fillStyle = rc.postGrad;
                 ctx.fillRect(sx - 6, deckY - 24, 12, waterY - deckY + 26);
-
-                // 桩顶金属箍与绳结
                 ctx.fillStyle = '#d97706';
                 ctx.fillRect(sx - 7, deckY - 26, 14, 4);
             }
-
-            // 护栏下垂麻绳 (合批绘制)
             ctx.strokeStyle = 'rgba(217, 119, 6, 0.65)';
             ctx.lineWidth = 2;
             ctx.beginPath();
@@ -1836,15 +3178,12 @@
             }
             ctx.stroke();
 
-            // 栈桥横梁主甲板
             const sxStart = pierStart - camX;
             const pierW = pierEnd - pierStart;
             ctx.fillStyle = '#78350f';
             ctx.fillRect(sxStart, deckY, pierW, 11);
             ctx.fillStyle = '#b45309';
             ctx.fillRect(sxStart, deckY - 3, pierW, 4);
-
-            // 木板接缝细节
             ctx.fillStyle = '#451a03';
             for (let bx = pierStart + 12; bx < pierEnd; bx += 18) {
                 const sbx = bx - camX;
@@ -1852,8 +3191,6 @@
                     ctx.fillRect(sbx, deckY - 3, 2, 13);
                 }
             }
-
-            // 渔具木箱与备用鱼篓装饰 (x = 655)
             const crateX = 655 - camX;
             if (crateX > -50 && crateX < cw + 50) {
                 ctx.fillStyle = '#92400e';
@@ -1866,8 +3203,6 @@
                 ctx.lineTo(crateX + 26, deckY - 3);
                 ctx.stroke();
             }
-
-            // 栈桥木桩上的红白救生圈 (x = 980)
             const ringX = 980 - camX;
             if (ringX > -40 && ringX < cw + 40) {
                 ctx.lineWidth = 4.5;
@@ -1875,7 +3210,6 @@
                 ctx.beginPath();
                 ctx.arc(ringX, deckY - 9, 8.5, 0, Math.PI * 2);
                 ctx.stroke();
-
                 ctx.strokeStyle = '#ef4444';
                 for (let a = 0; a < 4; a++) {
                     ctx.beginPath();
@@ -1884,32 +3218,21 @@
                 }
             }
 
-            // 挂着暖光风灯的高木灯柱 (x = 710 与 x = 1150)
+            // 摇曳暖光风灯支架与预渲染光晕
             const lanternPosts = [710, 1150];
             for (const lpx of lanternPosts) {
                 const lx = lpx - camX;
                 if (lx < -80 || lx > cw + 80) continue;
-                const swing = Math.sin(t * 2.4 + lpx) * 2.5;
-
-                // 竖直灯杆与横臂
                 ctx.fillStyle = '#451a03';
                 ctx.fillRect(lx - 3, deckY - 72, 6, 70);
                 ctx.fillRect(lx - 3, deckY - 72, 20, 4);
 
-                // 风灯暖光光晕
+                const swing = Math.sin(t * 2.4 + lpx) * 2.5;
                 const lanX = lx + 15 + swing;
                 const lanY = deckY - 58;
                 const glowR = theme.isNight ? 48 : 28;
-                const lanGlow = ctx.createRadialGradient(lanX, lanY, 2, lanX, lanY, glowR);
-                lanGlow.addColorStop(0, 'rgba(253, 224, 71, 0.75)');
-                lanGlow.addColorStop(0.5, 'rgba(251, 146, 60, 0.28)');
-                lanGlow.addColorStop(1, 'rgba(251, 146, 60, 0)');
-                ctx.fillStyle = lanGlow;
-                ctx.beginPath();
-                ctx.arc(lanX, lanY, glowR, 0, Math.PI * 2);
-                ctx.fill();
+                drawGlowSprite(ctx, 'gold', lanX, lanY, glowR, 0.85);
 
-                // 挂绳与风灯本体
                 ctx.strokeStyle = '#78350f';
                 ctx.lineWidth = 1.5;
                 ctx.beginPath();
@@ -1928,7 +3251,7 @@
         }
 
         // --------------------------------------------------------------------
-        // 生态 2：翡翠湖心岛 (1200..1800) —— 湖心奇石岛、盛开樱花树、日式石灯笼、翡翠水草
+        // 生态 2：翡翠湖心岛 (1200..1800)
         // --------------------------------------------------------------------
         if (camX + cw > 1150 && camX < 1850) {
             ctx.save();
@@ -1947,22 +3270,15 @@
             }
             ctx.stroke();
 
-            // 湖心奇石绿洲小岛 (位于水面后侧背景 x = 1360..1670，船只可从前方水面划过)
             const islandX = 1515 - camX;
             const islandBaseY = waterY - 2;
 
-            // 水中岛屿翡翠倒影
             ctx.fillStyle = 'rgba(6, 95, 70, 0.32)';
             ctx.beginPath();
             ctx.ellipse(islandX, waterY + 8, 155, 16, 0, 0, Math.PI * 2);
             ctx.fill();
 
-            // 奇石底座与青苔岩层
-            const rockGrad = ctx.createLinearGradient(islandX, islandBaseY - 48, islandX, islandBaseY);
-            rockGrad.addColorStop(0, '#047857');
-            rockGrad.addColorStop(0.35, '#334155');
-            rockGrad.addColorStop(1, '#1e293b');
-            ctx.fillStyle = rockGrad;
+            ctx.fillStyle = rc.rockGrad;
             ctx.beginPath();
             ctx.moveTo(islandX - 150, islandBaseY);
             ctx.quadraticCurveTo(islandX - 115, islandBaseY - 42, islandX - 35, islandBaseY - 46);
@@ -1971,13 +3287,11 @@
             ctx.closePath();
             ctx.fill();
 
-            // 岛顶翡翠草坪
             ctx.fillStyle = '#10b981';
             ctx.beginPath();
             ctx.ellipse(islandX - 10, islandBaseY - 40, 108, 12, -0.03, 0, Math.PI * 2);
             ctx.fill();
 
-            // 岛上盛开的古樱花树 (x = 1485)
             const treeX = islandX - 25;
             const treeY = islandBaseY - 44;
             ctx.strokeStyle = '#451a03';
@@ -1990,7 +3304,6 @@
             ctx.quadraticCurveTo(treeX + 18, treeY - 48, treeX + 36, treeY - 58);
             ctx.stroke();
 
-            // 浪漫粉樱树冠云团
             const canopies = [
                 { dx: -32, dy: -66, r: 28, c: '#f472b6' },
                 { dx: 0, dy: -74, r: 32, c: '#f9a8d4' },
@@ -2004,18 +3317,6 @@
                 ctx.fill();
             }
 
-            // 随风飘落的樱花瓣 (视野裁剪)
-            ctx.fillStyle = '#fbcfe8';
-            for (const pt of scenePool.petals) {
-                const px = pt.worldX - camX;
-                if (px < -20 || px > cw + 20) continue;
-                const py = waterY + pt.yOffset;
-                ctx.beginPath();
-                ctx.ellipse(px, py, pt.size, pt.size * 0.6, pt.phase, 0, Math.PI * 2);
-                ctx.fill();
-            }
-
-            // 岛上发光日式石灯笼 (x = 1585)
             const lanternX = islandX + 72;
             const lanternY = islandBaseY - 38;
             ctx.fillStyle = '#64748b';
@@ -2028,14 +3329,37 @@
             ctx.closePath();
             ctx.fill();
 
-            // 石灯笼暖光窗
-            const sGlow = ctx.createRadialGradient(lanternX, lanternY - 16, 2, lanternX, lanternY - 16, 26);
-            sGlow.addColorStop(0, 'rgba(253, 224, 71, 0.85)');
-            sGlow.addColorStop(1, 'rgba(253, 224, 71, 0)');
-            ctx.fillStyle = sGlow;
-            ctx.beginPath();
-            ctx.arc(lanternX, lanternY - 16, 26, 0, Math.PI * 2);
-            ctx.fill();
+            // 湖心岛西码头 (x = 1395) 与东码头 (x = 1635)
+            renderIsletDock(
+                ctx, cw, waterY, camX, t, 1395, 'west', '西码头',
+                Boolean(activeDock && activeDock.id === 'islet_west_dock'),
+                theme.isNight
+            );
+            renderIsletDock(
+                ctx, cw, waterY, camX, t, 1635, 'east', '东码头',
+                Boolean(activeDock && activeDock.id === 'islet_east_dock'),
+                theme.isNight
+            );
+
+            // 随风飘落的樱花瓣 (单路径合批，极速档降级省略)
+            if (perfTier < 2) {
+                ctx.fillStyle = '#fbcfe8';
+                ctx.beginPath();
+                let hasPetal = false;
+                for (let i = 0; i < scenePool.petals.length; i++) {
+                    const pt = scenePool.petals[i];
+                    const px = pt.worldX - camX;
+                    if (px < -20 || px > cw + 20) continue;
+                    const py = waterY + pt.yOffset;
+                    hasPetal = true;
+                    ctx.moveTo(px + pt.size * Math.cos(pt.phase), py + pt.size * Math.sin(pt.phase));
+                    ctx.ellipse(px, py, pt.size, pt.size * 0.6, pt.phase, 0, Math.PI * 2);
+                }
+                if (hasPetal) ctx.fill();
+            }
+
+            // 石灯笼暖光窗 (预渲染辉光贴图)
+            drawGlowSprite(ctx, 'gold', lanternX, lanternY - 16, 26, 0.90);
             ctx.fillStyle = '#fef08a';
             ctx.fillRect(lanternX - 2.5, lanternY - 19, 5, 6);
 
@@ -2043,65 +3367,53 @@
         }
 
         // --------------------------------------------------------------------
-        // 生态 3：星渊沉船湾 (1800..2400) —— 远古幽灵沉船、折断桅杆、发光水晶浮标、水底幽光
+        // 生态 3：星渊沉船湾 (1800..2400)
         // --------------------------------------------------------------------
         if (camX + cw > 1750) {
             ctx.save();
 
-            // 水底星渊神秘紫蓝幽光与晶簇
-            const abyssCenterX = 2130 - camX;
-            const abyssGlow = ctx.createRadialGradient(abyssCenterX, ch - 20, 15, abyssCenterX, ch - 20, 240);
-            abyssGlow.addColorStop(0, 'rgba(139, 92, 246, 0.36)');
-            abyssGlow.addColorStop(0.5, 'rgba(56, 189, 248, 0.16)');
-            abyssGlow.addColorStop(1, 'rgba(15, 23, 42, 0)');
-            ctx.fillStyle = abyssGlow;
-            ctx.beginPath();
-            ctx.arc(abyssCenterX, ch - 20, 240, 0, Math.PI * 2);
-            ctx.fill();
-
-            // 远古幽灵沉船斜插海面 (位于 x = 2120 中后景，船只可从前方水面划过)
             const shipX = 2120 - camX;
             const shipY = waterY - 2;
-
             ctx.save();
             ctx.translate(shipX, shipY);
-            ctx.rotate(-0.22); // 沉船倾斜角
+            ctx.rotate(-0.22);
 
-            // 破损木质船体剪影
-            const hullGrad = ctx.createLinearGradient(-130, -65, 120, 20);
-            hullGrad.addColorStop(0, '#1e1b4b');
-            hullGrad.addColorStop(0.5, '#312e81');
-            hullGrad.addColorStop(1, '#0f172a');
-            ctx.fillStyle = hullGrad;
+            if (!scenePool.renderCache.hullGrad) {
+                const hg = ctx.createLinearGradient(-130, -65, 120, 20);
+                hg.addColorStop(0, '#1e1b4b');
+                hg.addColorStop(0.5, '#312e81');
+                hg.addColorStop(1, '#0f172a');
+                scenePool.renderCache.hullGrad = hg;
+            }
+            ctx.fillStyle = scenePool.renderCache.hullGrad;
             ctx.beginPath();
             ctx.moveTo(-135, 18);
-            ctx.lineTo(-155, -38); // 高耸船尾楼
+            ctx.lineTo(-155, -38);
             ctx.lineTo(-95, -42);
             ctx.lineTo(-75, -24);
             ctx.lineTo(85, -26);
-            ctx.lineTo(155, -52);  // 尖锐船首斜杠
+            ctx.lineTo(155, -52);
             ctx.lineTo(115, 18);
             ctx.closePath();
             ctx.fill();
 
-            // 船体肋骨与幽灵发光舷窗
             ctx.strokeStyle = 'rgba(129, 140, 248, 0.35)';
             ctx.lineWidth = 2;
+            ctx.beginPath();
             for (let rx = -80; rx <= 60; rx += 28) {
-                ctx.beginPath();
                 ctx.moveTo(rx, -24);
                 ctx.lineTo(rx - 6, 12);
-                ctx.stroke();
             }
+            ctx.stroke();
 
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.75)';
+            ctx.beginPath();
             for (let wx = -125; wx <= -100; wx += 14) {
-                ctx.fillStyle = 'rgba(56, 189, 248, 0.75)';
-                ctx.beginPath();
+                ctx.moveTo(wx + 3, -26);
                 ctx.arc(wx, -26, 3, 0, Math.PI * 2);
-                ctx.fill();
             }
+            ctx.fill();
 
-            // 折断高耸主桅杆与残破风帆
             ctx.strokeStyle = '#1e293b';
             ctx.lineWidth = 7;
             ctx.beginPath();
@@ -2109,13 +3421,19 @@
             ctx.lineTo(-18, -135);
             ctx.stroke();
 
-            // 横帆桁与残破幽灵帆
             ctx.lineWidth = 4;
             ctx.beginPath();
             ctx.moveTo(-68, -105);
             ctx.lineTo(42, -95);
             ctx.stroke();
 
+            ctx.strokeStyle = '#6366f1';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(-115, -48, 10, 0, Math.PI * 2);
+            ctx.stroke();
+
+            // 沉船摇曳残破幽灵帆 (直接在同一沉船坐标系内绘制)
             const sailSway = Math.sin(t * 1.8) * 6;
             ctx.fillStyle = 'rgba(148, 163, 184, 0.24)';
             ctx.beginPath();
@@ -2126,32 +3444,16 @@
             ctx.lineTo(-48 + sailSway, -38);
             ctx.closePath();
             ctx.fill();
-
-            // 船尾破损船舵剪影
-            ctx.strokeStyle = '#6366f1';
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.arc(-115, -48, 10, 0, Math.PI * 2);
-            ctx.stroke();
             ctx.restore();
 
-            // 环绕沉船湾的发光紫蓝色水晶浮标
+            // 环绕沉船湾的发光紫蓝色水晶浮标 (预渲染辉光贴图)
             const crystals = [1865, 1985, 2265, 2345];
             for (let i = 0; i < crystals.length; i++) {
                 const cx = crystals[i] - camX;
                 if (cx < -50 || cx > cw + 50) continue;
                 const cy = waterY - 2 + Math.sin(t * 2.4 + i * 1.3) * 4;
+                drawGlowSprite(ctx, i % 2 === 0 ? 'sky' : 'purple', cx, cy - 10, 32, 0.72);
 
-                // 水晶光晕
-                const cGlow = ctx.createRadialGradient(cx, cy - 10, 2, cx, cy - 10, 32);
-                cGlow.addColorStop(0, i % 2 === 0 ? 'rgba(56, 189, 248, 0.65)' : 'rgba(168, 85, 247, 0.65)');
-                cGlow.addColorStop(1, 'rgba(56, 189, 248, 0)');
-                ctx.fillStyle = cGlow;
-                ctx.beginPath();
-                ctx.arc(cx, cy - 10, 32, 0, Math.PI * 2);
-                ctx.fill();
-
-                // 菱形发光水晶本体
                 ctx.fillStyle = i % 2 === 0 ? '#38bdf8' : '#c084fc';
                 ctx.beginPath();
                 ctx.moveTo(cx, cy - 24);
@@ -2165,20 +3467,22 @@
             ctx.restore();
         }
 
+        // 浅滩水道入口 (x = 165) 与湖心岛东侧水道入口 (x = 1755)
+        renderChannelPortalGate(
+            ctx, cw, waterY, camX, t, 165,
+            '⛵ 芦苇水道',
+            Boolean(activePortal && activePortal.id === 'portal_main_to_channel_west'),
+            theme.isNight
+        );
+        renderChannelPortalGate(
+            ctx, cw, waterY, camX, t, 1755,
+            '⛵ 芦苇水道',
+            Boolean(activePortal && activePortal.id === 'portal_main_to_channel_east'),
+            theme.isNight
+        );
+
         // 环境萤火虫/星尘微光粒子
-        ctx.save();
-        for (const ff of scenePool.fireflies) {
-            const fx = ff.worldX - camX;
-            if (fx < -20 || fx > cw + 20) continue;
-            const fy = waterY + ff.yOffset + Math.sin(t * 2.2 + ff.phase) * 8;
-            const alpha = 0.35 + 0.55 * (0.5 + 0.5 * Math.sin(t * 3.5 + ff.phase));
-            ctx.fillStyle = ff.color;
-            ctx.globalAlpha = alpha;
-            ctx.beginPath();
-            ctx.arc(fx, fy, 2.2, 0, Math.PI * 2);
-            ctx.fill();
-        }
-        ctx.restore();
+        renderFireflies(ctx, cw, waterY, camX, t, null, theme.isNight, 'main_lake');
     }
 
     /**
@@ -2233,6 +3537,7 @@
     function renderCharacterAndBoat(ctx, waterY, camX, t) {
         const player = WWF.player || {
             worldX: 760,
+            sceneId: 'main_lake',
             inBoat: false,
             equippedBoat: 'rowboat',
             equippedHat: 'straw',
@@ -2240,8 +3545,10 @@
             rodLevel: 1
         };
         const game = WWF.game || { state: 'IDLE', facing: 1, walkCycle: 0, pose: 'idle' };
+        const playerX = getPlayerXVal();
+        const sceneId = (player && player.sceneId) || 'main_lake';
 
-        const charScreenX = player.worldX - camX;
+        const charScreenX = playerX - camX;
         const dir = game.facing === -1 ? -1 : 1;
         const vf = clamp(typeof game.visualFacing === 'number' ? game.visualFacing : dir, -1, 1);
         const absVf = Math.abs(vf);
@@ -2251,7 +3558,7 @@
 
         const turnBouncePx = !player.inBoat ? Math.sin((game.turnBounce || 0) * Math.PI) * 3.0 : 0;
         const boatTurnBob = player.inBoat ? (1 - Math.abs(bf)) * 1.5 : 0;
-        const footY = getCharacterFootY(player.worldX, player.inBoat) - turnBouncePx + boatTurnBob;
+        const footY = getCharacterFootY(playerX, player.inBoat, sceneId) - turnBouncePx + boatTurnBob;
         const boatType = (player.equippedBoat && player.equippedBoat !== 'none') ? player.equippedBoat : 'rowboat';
 
         // 1. 若在船上：先绘制 2.5D 船体后半部
@@ -2577,14 +3884,8 @@
             ctx.save();
             ctx.translate(0, floatY);
 
-            // 星冠光晕
-            const cGlow = ctx.createRadialGradient(0, -14, 2, 0, -14, 18);
-            cGlow.addColorStop(0, 'rgba(250, 204, 21, 0.55)');
-            cGlow.addColorStop(1, 'rgba(250, 204, 21, 0)');
-            ctx.fillStyle = cGlow;
-            ctx.beginPath();
-            ctx.arc(0, -14, 18, 0, Math.PI * 2);
-            ctx.fill();
+            // 星冠光晕 (预渲染辉光贴图)
+            drawGlowSprite(ctx, 'gold', 0, -14, 18, 0.62);
 
             // 鎏金皇冠主体
             ctx.fillStyle = '#facc15';
@@ -2653,13 +3954,7 @@
 
         if (boatType === 'spirit_boat') {
             // 星辉天鹅画舫：梦幻星蓝光晕 + 船尾星灯 + 流线白金船身 + 发光天鹅羽翼船首
-            const aura = ctx.createRadialGradient(0, 2, 8, 0, 2, 54);
-            aura.addColorStop(0, 'rgba(56, 189, 248, 0.35)');
-            aura.addColorStop(1, 'rgba(56, 189, 248, 0)');
-            ctx.fillStyle = aura;
-            ctx.beginPath();
-            ctx.arc(0, 2, 54, 0, Math.PI * 2);
-            ctx.fill();
+            drawGlowSprite(ctx, 'sky', 0, 2, 54, 0.42);
 
             // 船尾悬浮星灯 (随 safeBf 平滑摆动至船尾)
             const sternBaseX = -36 * safeBf;
@@ -2677,15 +3972,18 @@
             ctx.arc(sternTipX, lanternY + 3, 3.5, 0, Math.PI * 2);
             ctx.fill();
 
-            // 流线型白金/星蓝船身 (保留 >= 40% 最小船宽)
+            // 流线型白金/星蓝船身 (保留 >= 40% 最小船宽，复用船体渐变)
             const halfW = 40 * hullSpan;
             const keelW = 30 * hullSpan;
             const keelDrop = frontView * 2.5;
-            const hullGrad = ctx.createLinearGradient(-halfW, -10, halfW + 6 * absBf, 10);
-            hullGrad.addColorStop(0, '#e0f2fe');
-            hullGrad.addColorStop(0.5, '#f8fafc');
-            hullGrad.addColorStop(1, '#bae6fd');
-            ctx.fillStyle = hullGrad;
+            if (!scenePool.renderCache.spiritBoatGrad) {
+                const sg = ctx.createLinearGradient(-40, -10, 46, 10);
+                sg.addColorStop(0, '#e0f2fe');
+                sg.addColorStop(0.5, '#f8fafc');
+                sg.addColorStop(1, '#bae6fd');
+                scenePool.renderCache.spiritBoatGrad = sg;
+            }
+            ctx.fillStyle = scenePool.renderCache.spiritBoatGrad;
             ctx.beginPath();
             ctx.moveTo(-halfW, -8);
             ctx.lineTo(halfW, -8);
@@ -2728,11 +4026,14 @@
             const leftTopY = safeBf < 0 ? -8 - 4 * absBf : -8;
             const rightTopY = safeBf > 0 ? -8 - 4 * absBf : -8;
 
-            const woodGrad = ctx.createLinearGradient(0, -10, 0, 10 + keelDrop);
-            woodGrad.addColorStop(0, '#b45309');
-            woodGrad.addColorStop(0.55, '#92400e');
-            woodGrad.addColorStop(1, '#451a03');
-            ctx.fillStyle = woodGrad;
+            if (!scenePool.renderCache.rowboatWoodGrad) {
+                const wg = ctx.createLinearGradient(0, -10, 0, 12);
+                wg.addColorStop(0, '#b45309');
+                wg.addColorStop(0.55, '#92400e');
+                wg.addColorStop(1, '#451a03');
+                scenePool.renderCache.rowboatWoodGrad = wg;
+            }
+            ctx.fillStyle = scenePool.renderCache.rowboatWoodGrad;
             ctx.beginPath();
             ctx.moveTo(leftTopX, leftTopY);
             ctx.lineTo(rightTopX, rightTopY);
@@ -2877,14 +4178,23 @@
             ctx.stroke();
         }
 
-        const rodGrad = ctx.createLinearGradient(bx, by, tx, ty);
-        rodGrad.addColorStop(0, style.shaft);
-        rodGrad.addColorStop(1, style.tip);
-        ctx.strokeStyle = rodGrad;
+        ctx.strokeStyle = style.shaft;
         ctx.lineWidth = 2.6;
         ctx.beginPath();
         ctx.moveTo(bx, by);
         ctx.quadraticCurveTo(ctrlX, ctrlY, tx, ty);
+        ctx.stroke();
+
+        // 竿梢高亮段 (De Casteljau 子段，避免每帧创建渐变)
+        const tipStartX = 0.04 * bx + 0.32 * ctrlX + 0.64 * tx;
+        const tipStartY = 0.04 * by + 0.32 * ctrlY + 0.64 * ty;
+        const midCtrlX = 0.2 * ctrlX + 0.8 * tx;
+        const midCtrlY = 0.2 * ctrlY + 0.8 * ty;
+        ctx.strokeStyle = style.tip;
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(tipStartX, tipStartY);
+        ctx.quadraticCurveTo(midCtrlX, midCtrlY, tx, ty);
         ctx.stroke();
 
         // 竿尖发光导环点

@@ -452,7 +452,7 @@
             });
             if (deliverableCount > 0) {
                 hudOrdersBadge.textContent = window.innerWidth < 640 ? `✓${deliverableCount}` : `可交${deliverableCount}`;
-                hudOrdersBadge.className = 'px-1 sm:px-1.5 py-0.2 bg-emerald-400 text-slate-950 font-extrabold rounded-full text-[9px] sm:text-[10px] animate-pulse whitespace-nowrap';
+                hudOrdersBadge.className = 'px-1 sm:px-1.5 py-0.2 bg-emerald-400 text-slate-950 font-extrabold rounded-full text-[9px] sm:text-[10px] whitespace-nowrap';
             } else {
                 hudOrdersBadge.textContent = String(orders.length || 3);
                 hudOrdersBadge.className = 'px-1 sm:px-1.5 py-0.2 bg-amber-300 text-slate-950 font-bold rounded-full text-[9px] sm:text-[10px] whitespace-nowrap';
@@ -490,35 +490,52 @@
             }
         });
 
-        // 8. 左上角当前所在生态海域与左下角乘船按钮、四大生态快捷按钮高亮
-        const biome = WWF.getCurrentBiome ? WWF.getCurrentBiome() : (WWF.BIOMES ? WWF.BIOMES[1] : { index: 1, name: '微风木栈桥', baseDepthBonus: 1 });
-        const biomeLabel = document.getElementById('biomeLabel');
-        if (biomeLabel && biome) {
-            const depthText = biome.baseDepthBonus === 0 ? '浅水草滩' : (biome.baseDepthBonus === 1 ? '水深适中' : '远古深渊');
-            biomeLabel.textContent = `${biome.name} (${p.inBoat ? '🚣 乘船探索' : depthText})`;
-        }
-
-        const boatBtnText = document.getElementById('boatBtnText');
-        const nextDesktopBoat = p.inBoat ? '靠岸下船' : '乘船探索';
-        if (boatBtnText && boatBtnText.textContent !== nextDesktopBoat) {
-            boatBtnText.textContent = nextDesktopBoat;
-        }
-        const mobileBoatBtnText = document.getElementById('mobileBoatBtnText');
-        const nextMobileBoat = p.inBoat ? '靠岸' : '乘船';
-        if (mobileBoatBtnText && mobileBoatBtnText.textContent !== nextMobileBoat) {
-            mobileBoatBtnText.textContent = nextMobileBoat;
-        }
-
-        const jumpBtns = document.querySelectorAll('.biome-jump-btn');
-        jumpBtns.forEach(btn => {
-            const idx = Number(btn.getAttribute('data-biome'));
-            const activeVal = (biome && idx === biome.index) ? 'true' : 'false';
-            if (btn.dataset) {
-                if (btn.dataset.active !== activeVal) btn.dataset.active = activeVal;
-            } else if (typeof btn.setAttribute === 'function') {
-                btn.setAttribute('data-active', activeVal);
+        const perfMode = (WWF.perf && WWF.perf.mode) || 'auto';
+        const perfIcon = perfMode === 'smooth' ? '🚀' : '⚡';
+        const perfTitle = perfMode === 'smooth'
+            ? '当前：极速流畅模式 (点击恢复自动画质)'
+            : '当前：自动均衡模式 (点击切换极速流畅模式)';
+        ['btnPerfMode', 'btnPerfModeMobile'].forEach(id => {
+            const btn = document.getElementById(id);
+            if (btn) {
+                if (btn.textContent !== perfIcon) btn.textContent = perfIcon;
+                if (btn.title !== perfTitle) btn.title = perfTitle;
             }
         });
+
+        // 8. 左上角当前所在生态海域与左下角乘船按钮、四大生态快捷按钮高亮、航道切区按钮
+        if (typeof WWF.syncSceneUI === 'function') {
+            WWF.syncSceneUI(true);
+        } else {
+            const biome = WWF.getCurrentBiome ? WWF.getCurrentBiome() : (WWF.BIOMES ? WWF.BIOMES[1] : { index: 1, name: '微风木栈桥', baseDepthBonus: 1 });
+            const biomeLabel = document.getElementById('biomeLabel');
+            if (biomeLabel && biome) {
+                const depthText = biome.baseDepthBonus === 0 ? '浅水草滩' : (biome.baseDepthBonus === 1 ? '水深适中' : '远古深渊');
+                biomeLabel.textContent = `${biome.name} (${p.inBoat ? '🚣 乘船探索' : depthText})`;
+            }
+
+            const boatBtnText = document.getElementById('boatBtnText');
+            const nextDesktopBoat = p.inBoat ? '靠岸下船' : '乘船探索';
+            if (boatBtnText && boatBtnText.textContent !== nextDesktopBoat) {
+                boatBtnText.textContent = nextDesktopBoat;
+            }
+            const mobileBoatBtnText = document.getElementById('mobileBoatBtnText');
+            const nextMobileBoat = p.inBoat ? '靠岸' : '乘船';
+            if (mobileBoatBtnText && mobileBoatBtnText.textContent !== nextMobileBoat) {
+                mobileBoatBtnText.textContent = nextMobileBoat;
+            }
+
+            const jumpBtns = document.querySelectorAll('.biome-jump-btn');
+            jumpBtns.forEach(btn => {
+                const idx = Number(btn.getAttribute('data-biome'));
+                const activeVal = (biome && idx === biome.index) ? 'true' : 'false';
+                if (btn.dataset) {
+                    if (btn.dataset.active !== activeVal) btn.dataset.active = activeVal;
+                } else if (typeof btn.setAttribute === 'function') {
+                    btn.setAttribute('data-active', activeVal);
+                }
+            });
+        }
 
         // 9. 黄金鱼潮倒计时横幅
         const tideBanner = document.getElementById('goldenTideBanner');
@@ -593,7 +610,7 @@
                 const pct = Math.round((g.chargePower || 0) * 100);
                 icon.textContent = '⚡';
                 label.textContent = `松开抛竿 (蓄力 ${pct}%)`;
-                if (statusDot) statusDot.className = 'w-2 h-2 rounded-full bg-sky-400 animate-ping shrink-0';
+                if (statusDot) statusDot.className = 'w-2 h-2 rounded-full bg-sky-400 shrink-0';
                 if (statusText) statusText.textContent = `正在蓄力 (${pct}%)... 瞄准远方深水区松开抛竿！`;
                 break;
             }
@@ -610,7 +627,7 @@
                 btn.classList.add('btn-cancel');
                 icon.textContent = '⏳';
                 label.textContent = '静候咬钩 (点击收竿)';
-                if (statusDot) statusDot.className = 'w-2 h-2 rounded-full bg-amber-300 animate-pulse shrink-0';
+                if (statusDot) statusDot.className = 'w-2 h-2 rounded-full bg-amber-300 shrink-0';
                 if (statusText) statusText.textContent = '静候鱼儿试探浮漂... 浮漂猛沉时立即提竿！';
                 break;
 
@@ -618,7 +635,7 @@
                 btn.classList.add('btn-bite');
                 icon.textContent = '❗';
                 label.textContent = '大鱼咬钩！立即提竿！';
-                if (statusDot) statusDot.className = 'w-2 h-2 rounded-full bg-rose-500 animate-ping shrink-0';
+                if (statusDot) statusDot.className = 'w-2 h-2 rounded-full bg-rose-500 shrink-0';
                 if (statusText) statusText.textContent = isTouchUI
                     ? '❗ 浮漂猛沉！点击画面或按钮立即提竿！'
                     : '❗ 浮漂猛沉！快按【空格】或点击按钮刺鱼提竿！';
@@ -629,7 +646,7 @@
                     btn.classList.add('btn-qte');
                     icon.textContent = '⚡';
                     label.textContent = isTouchUI ? '点击画面或此处空中刺鱼！' : '按 W / ↑ 或点击空中刺鱼！';
-                    if (statusDot) statusDot.className = 'w-2 h-2 rounded-full bg-rose-400 animate-ping shrink-0';
+                    if (statusDot) statusDot.className = 'w-2 h-2 rounded-full bg-rose-400 shrink-0';
                     if (statusText) statusText.textContent = isTouchUI
                         ? '⚡ 大鱼跃水！快点击画面或按钮刺鱼 (+18%进度)！'
                         : '⚡ 大鱼跃水洗鳃！快按 [W / ↑] 或点击触发空中刺鱼 (+18%进度)！';
@@ -638,7 +655,7 @@
                     if (g.isHolding) btn.classList.add('is-pressed');
                     icon.textContent = '💪';
                     label.textContent = g.isHolding ? '拉升绿条中 (松开下潜)' : '按住拉升绿条 · 追踪大鱼';
-                    if (statusDot) statusDot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0';
+                    if (statusDot) statusDot.className = 'w-2 h-2 rounded-full bg-emerald-400 shrink-0';
                     const skillHintMap = {
                         dash: '⚡ 大鱼正在狂暴冲刺！紧跟绿条！',
                         sink: '🪨 巨物沉底角力中！保持按住拉升！',
@@ -750,7 +767,7 @@
         };
 
         const toast = document.createElement('div');
-        toast.className = `modal-animate backdrop-blur-md border px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium shadow-xl transition-opacity duration-300 ${styleMap[type] || styleMap.info}`;
+        toast.className = `modal-animate border px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium shadow-xl transition-opacity duration-300 ${styleMap[type] || styleMap.info}`;
         toast.textContent = msg;
         container.appendChild(toast);
 
@@ -1239,7 +1256,8 @@
         const cssH = canvas.clientHeight || rect.height;
         if (cssW < 10 || cssH < 10) return;
 
-        aqVisual.dpr = Math.min(window.devicePixelRatio || 1, 2);
+        aqVisual.dpr = Math.min(window.devicePixelRatio || 1, 1.25);
+        aqVisual.gradKey = '';
         aqVisual.cw = Math.floor(cssW);
         aqVisual.ch = Math.floor(cssH);
         canvas.width = Math.floor(aqVisual.cw * aqVisual.dpr);
@@ -2143,38 +2161,55 @@
         ctx.setTransform(aqVisual.dpr, 0, 0, aqVisual.dpr, 0, 0);
         ctx.clearRect(0, 0, cw, ch);
 
-        // 1. 深海玻璃水箱渐变背景
-        const bgGrad = ctx.createLinearGradient(0, 0, 0, ch);
-        bgGrad.addColorStop(0, '#072a40');
-        bgGrad.addColorStop(0.45, '#061c2e');
-        bgGrad.addColorStop(1, '#030d18');
-        ctx.fillStyle = bgGrad;
-        ctx.fillRect(0, 0, cw, ch);
+        const gradKey = `${cw}|${ch}`;
+        const floorY = ch - 22;
+        if (aqVisual.gradKey !== gradKey || !aqVisual.bgGrad || !aqVisual.sandGrad || !aqVisual.rayGrad) {
+            const bgGrad = ctx.createLinearGradient(0, 0, 0, ch);
+            bgGrad.addColorStop(0, '#072a40');
+            bgGrad.addColorStop(0.45, '#061c2e');
+            bgGrad.addColorStop(1, '#030d18');
 
-        // 2. 顶部折射阳光光柱
-        ctx.save();
-        for (let i = 0; i < 5; i++) {
-            const rayX = cw * (0.12 + i * 0.2) + Math.sin(t * 0.7 + i) * 18;
-            const rayGrad = ctx.createLinearGradient(rayX, 0, rayX + 55, ch * 0.88);
+            const rayGrad = ctx.createLinearGradient(0, 0, 55, ch * 0.88);
             rayGrad.addColorStop(0, 'rgba(125, 211, 252, 0.16)');
             rayGrad.addColorStop(1, 'rgba(125, 211, 252, 0.0)');
-            ctx.fillStyle = rayGrad;
+
+            const sandGrad = ctx.createLinearGradient(0, floorY - 8, 0, ch);
+            sandGrad.addColorStop(0, '#1e3a5f');
+            sandGrad.addColorStop(1, '#0f172a');
+
+            aqVisual.gradKey = gradKey;
+            aqVisual.bgGrad = bgGrad;
+            aqVisual.rayGrad = rayGrad;
+            aqVisual.sandGrad = sandGrad;
+        }
+
+        // 1. 深海玻璃水箱渐变背景
+        ctx.fillStyle = aqVisual.bgGrad;
+        ctx.fillRect(0, 0, cw, ch);
+
+        // 2. 顶部折射阳光光柱 (增量平移复用缓存渐变)
+        ctx.save();
+        ctx.fillStyle = aqVisual.rayGrad;
+        let curRayTransX = 0;
+        for (let i = 0; i < 5; i++) {
+            const rayX = cw * (0.12 + i * 0.2) + Math.sin(t * 0.7 + i) * 18;
+            const dx = rayX - curRayTransX;
+            if (dx !== 0) {
+                ctx.translate(dx, 0);
+                curRayTransX = rayX;
+            }
             ctx.beginPath();
-            ctx.moveTo(rayX - 22, 0);
-            ctx.lineTo(rayX + 26, 0);
-            ctx.lineTo(rayX + 95, ch * 0.9);
-            ctx.lineTo(rayX + 10, ch * 0.9);
+            ctx.moveTo(-22, 0);
+            ctx.lineTo(26, 0);
+            ctx.lineTo(95, ch * 0.9);
+            ctx.lineTo(10, ch * 0.9);
             ctx.closePath();
             ctx.fill();
         }
         ctx.restore();
 
         // 3. 水箱底部細沙与珊瑚礁
-        const floorY = ch - 22;
-        const sandGrad = ctx.createLinearGradient(0, floorY - 8, 0, ch);
-        sandGrad.addColorStop(0, '#1e3a5f');
-        sandGrad.addColorStop(1, '#0f172a');
-        ctx.fillStyle = sandGrad;
+        ctx.fillStyle = aqVisual.sandGrad;
         ctx.beginPath();
         ctx.moveTo(0, floorY);
         for (let x = 0; x <= cw; x += 40) {
@@ -3243,22 +3278,28 @@
                     if (!boat) return;
 
                     const unlocked = p.unlockedBoats.includes(boatId);
+                    if (!unlocked && p.coins < boat.price) {
+                        WWF.showToast(`⚠️ 金币不足 ${boat.price} 🪙，无法解锁【${boat.name}】！`, 'warn');
+                        return;
+                    }
                     if (!unlocked) {
-                        if (p.coins < boat.price) {
-                            WWF.showToast(`⚠️ 金币不足 ${boat.price} 🪙，无法解锁【${boat.name}】！`, 'warn');
-                            return;
-                        }
                         p.coins -= boat.price;
                         p.unlockedBoats.push(boatId);
-                        p.equippedBoat = boatId;
-                        p.inBoat = true;
-                        if (p.worldX < 120) p.worldX = 120;
+                    }
+                    p.equippedBoat = boatId;
+                    p.inBoat = true;
+                    const isMainLake = !WWF.getCurrentScene || WWF.getCurrentScene().id === 'main_lake';
+                    if (isMainLake && p.worldX < 120) {
+                        if (typeof WWF.setPlayerX === 'function') {
+                            WWF.setPlayerX(120);
+                        } else {
+                            p.worldX = 120;
+                        }
+                    }
+                    if (!unlocked) {
                         if (WWF.Sound && WWF.Sound.playQTESuccess) WWF.Sound.playQTESuccess();
                         WWF.showToast(`${boat.icon} 成功解锁并登上【${boat.name}】！现在可前往湖心岛与沉船湾！`, 'success');
                     } else {
-                        p.equippedBoat = boatId;
-                        p.inBoat = true;
-                        if (p.worldX < 120) p.worldX = 120;
                         if (WWF.Sound && WWF.Sound.playPlop) WWF.Sound.playPlop();
                         WWF.showToast(`${boat.icon} 已切换并登上【${boat.name}】！`, 'info');
                     }
@@ -3509,6 +3550,25 @@
         ['btnAudio', 'btnAudioMobile'].forEach(id => {
             const el = document.getElementById(id);
             if (el) el.addEventListener('click', toggleAudio);
+        });
+
+        // 画面性能模式开关 (自动均衡 / 极速流畅，桌面端 + 移动端)
+        const togglePerfMode = () => {
+            const curMode = (WWF.perf && WWF.perf.mode) || 'auto';
+            const nextMode = curMode === 'smooth' ? 'auto' : 'smooth';
+            if (typeof WWF.setPerfMode === 'function') {
+                WWF.setPerfMode(nextMode);
+            }
+            WWF.showToast(
+                nextMode === 'smooth'
+                    ? '🚀 已开启极速流畅模式（适当降低画布像素密度稳定高帧率）'
+                    : '⚡ 已恢复自动画质模式',
+                'info'
+            );
+        };
+        ['btnPerfMode', 'btnPerfModeMobile'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.addEventListener('click', togglePerfMode);
         });
 
         // 移动端首次触摸/点击保底解锁 WebAudio
@@ -3841,6 +3901,17 @@
             }
         });
 
+        ['btnScenePortal', 'mobileBtnScenePortal'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) {
+                el.addEventListener('click', () => {
+                    if (typeof WWF.tryUseActivePortal === 'function') {
+                        WWF.tryUseActivePortal();
+                    }
+                });
+            }
+        });
+
         document.querySelectorAll('.biome-jump-btn').forEach(btn => {
             btn.addEventListener('click', () => {
                 const idx = Number(btn.getAttribute('data-biome'));
@@ -3965,6 +4036,10 @@
             else if (e.code === 'KeyE' && !e.repeat) {
                 if (typeof WWF.toggleBoat === 'function') WWF.toggleBoat();
             }
+            // 切换航道 (F)
+            else if (e.code === 'KeyF' && !e.repeat) {
+                if (typeof WWF.tryUseActivePortal === 'function') WWF.tryUseActivePortal();
+            }
             // 跃水刺鱼 QTE (W / ArrowUp)
             else if ((e.code === 'KeyW' || e.code === 'ArrowUp') && !e.repeat) {
                 if (WWF.game && WWF.game.state === 'REELING' && WWF.game.qteActive) {
@@ -4025,10 +4100,47 @@
         WWF.updateActionUI();
 
         let lastTime = 0;
+        const dtBuf = [1 / 60, 1 / 60, 1 / 60];
+        let dtIdx = 0;
+        let slowFrameCount = 0;
         function gameLoop(now) {
-            if (!lastTime) lastTime = now;
-            const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+            if (!lastTime) {
+                lastTime = now;
+            }
+            const rawDt = Math.max(0.001, (now - lastTime) / 1000);
             lastTime = now;
+            let dt;
+            if (rawDt >= 0.045) {
+                dt = Math.min(0.05, rawDt);
+            } else {
+                dtBuf[dtIdx] = rawDt;
+                dtIdx = (dtIdx + 1) % 3;
+                const a = dtBuf[0];
+                const b = dtBuf[1];
+                const c = dtBuf[2];
+                dt = a > b ? (b > c ? b : (a > c ? c : a)) : (a > c ? a : (b > c ? c : b));
+            }
+
+            // 自动帧时间调控器：持续 60 帧 >24ms 时自动降一档像素密度保持稳定流畅
+            if (
+                WWF.perf &&
+                WWF.perf.mode === 'auto' &&
+                (WWF.perf.tier || 0) < 2 &&
+                !(typeof document !== 'undefined' && document.hidden)
+            ) {
+                if (rawDt > 0.024 && rawDt < 0.25) {
+                    slowFrameCount++;
+                    if (slowFrameCount >= 60) {
+                        slowFrameCount = 0;
+                        WWF.perf.tier = Math.min(2, (WWF.perf.tier || 0) + 1);
+                        if (typeof WWF.resizeCanvas === 'function') {
+                            WWF.resizeCanvas();
+                        }
+                    }
+                } else if (rawDt <= 0.020 && slowFrameCount > 0) {
+                    slowFrameCount--;
+                }
+            }
 
             if (WWF.game) {
                 WWF.game.time = (WWF.game.time || 0) + dt;

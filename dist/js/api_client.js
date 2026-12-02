@@ -11,7 +11,7 @@
 
     const WWF = window.WWF = window.WWF || {};
 
-    const CLIENT_VERSION = '2.1.0-foundation';
+    const CLIENT_VERSION = '2.2.0';
     const STORAGE_AUTH_KEY = 'wwf_auth_credentials_v1';
     const DEFAULT_TIMEOUT_MS = 8000;
 

@@ -87,7 +87,15 @@ function createTrackingCanvas(metrics) {
         };
       }
       if (prop === 'createRadialGradient') {
-        return () => grad;
+        return () => {
+          metrics.radialGradients++;
+          return grad;
+        };
+      }
+      if (prop === 'roundRect') {
+        return (x, y, w, h, r) => {
+          metrics.roundRects.push({ x, y, w, h, r });
+        };
       }
       if (prop === 'measureText') return () => ({ width: 40 });
       if (prop in target) return target[prop];
@@ -110,20 +118,24 @@ function createTrackingCanvas(metrics) {
   return { canvas, ctx };
 }
 
-function loadSceneSandbox() {
+function loadSceneSandbox(opts = {}) {
   const metrics = {
     linearGradients: 0,
+    radialGradients: 0,
     nonZeroShadowBlur: 0,
-    resizeRectCalls: 0
+    resizeRectCalls: 0,
+    roundRects: []
   };
-  const { canvas } = createTrackingCanvas(metrics);
+  const { canvas, ctx } = createTrackingCanvas(metrics);
+  const rectWidth = opts.width || 960;
+  const rectHeight = opts.height || 480;
 
   const elementsById = {
     fishingCanvas: canvas,
     canvasWrapper: {
       getBoundingClientRect: () => {
         metrics.resizeRectCalls++;
-        return { width: 960, height: 480 };
+        return { width: rectWidth, height: rectHeight };
       }
     },
     boatBtnText: createMockElement('boatBtnText'),
@@ -152,7 +164,7 @@ function loadSceneSandbox() {
     Map,
     setTimeout,
     clearTimeout,
-    devicePixelRatio: 1,
+    devicePixelRatio: opts.devicePixelRatio || 1,
     performance: { now: () => 1000 },
     addEventListener: () => {}
   };
@@ -177,7 +189,7 @@ function loadSceneSandbox() {
     vm.runInContext(src, sandbox, { filename: rel });
   }
 
-  return { WWF: sandbox.window.WWF, elementsById, jumpBtns, metrics };
+  return { WWF: sandbox.window.WWF, elementsById, jumpBtns, metrics, ctx };
 }
 
 function resetDomWriteCounts(elementsById, jumpBtns) {
@@ -269,4 +281,176 @@ test('正常移动渲染全天气/黄金鱼潮/满级钓竿均不报错且不触
   }
 
   assert.equal(metrics.nonZeroShadowBlur, 0);
+});
+
+test('生态简图在桌面端渲染于右下角避让左下控制栏，在移动端保持底部居中', () => {
+  const { WWF, metrics, ctx } = loadSceneSandbox();
+  WWF.initScene();
+  WWF.game.state = 'IDLE';
+
+  for (const [cw, ch] of [[960, 480], [1280, 800]]) {
+    metrics.roundRects.length = 0;
+    WWF.renderFishingOverlays(ctx, cw, ch, WWF.game.cameraX || 0);
+    assert.ok(metrics.roundRects.length > 0, `桌面端 ${cw}x${ch} 应绘制生态简图`);
+    const frame = metrics.roundRects[0];
+    const mx = frame.x + 6;
+    const mapW = frame.w - 12;
+    assert.ok(mx > cw * 0.5, `桌面端 ${cw}x${ch} 生态简图应位于右半屏 (mx=${mx})`);
+    assert.ok(Math.abs((mx + mapW) - (cw - 18)) < 0.01, `桌面端 ${cw}x${ch} 生态简图应贴右保留 18px 边距`);
+  }
+
+  metrics.roundRects.length = 0;
+  WWF.renderFishingOverlays(ctx, 390, 844, WWF.game.cameraX || 0);
+  assert.ok(metrics.roundRects.length > 0, '移动端应绘制生态简图');
+  const mobileFrame = metrics.roundRects[0];
+  const mobileMx = mobileFrame.x + 6;
+  const mobileMapW = mobileFrame.w - 12;
+  assert.ok(Math.abs((mobileMx + mobileMapW * 0.5) - 390 * 0.5) < 0.01, '移动端生态简图应保持水平居中');
+});
+
+test('持续移动 30 帧主湖与芦苇水道零逐帧渐变对象创建', () => {
+  const { WWF, metrics } = loadSceneSandbox();
+  WWF.initScene();
+  WWF.player.rodLevel = 5;
+  WWF.game.state = 'IDLE';
+
+  // 预热一次静态缓存 (陆地/木船/湖心岛/画舫/沉船/水道)
+  WWF.player.sceneId = 'main_lake';
+  WWF.player.inBoat = false;
+  WWF.player.worldX = 760;
+  WWF.game.cameraX = 120;
+  WWF.renderScene();
+
+  WWF.player.inBoat = true;
+  WWF.player.equippedBoat = 'rowboat';
+  WWF.player.worldX = 1480;
+  WWF.game.cameraX = 1000;
+  WWF.renderScene();
+
+  WWF.player.equippedBoat = 'spirit_boat';
+  WWF.player.worldX = 2080;
+  WWF.game.cameraX = 1440;
+  WWF.renderScene();
+
+  WWF.player.sceneId = 'reed_channel';
+  WWF.player.channelX = 680;
+  WWF.game.cameraX = 200;
+  WWF.renderScene();
+
+  const baseLinear = metrics.linearGradients;
+  const baseRadial = metrics.radialGradients;
+
+  WWF.game.moveRight = true;
+  WWF.game.lastMoveDir = 1;
+  for (let i = 0; i < 30; i++) {
+    if (i < 10) {
+      WWF.player.sceneId = 'main_lake';
+      WWF.player.inBoat = false;
+      WWF.player.worldX = 480 + i * 28;
+    } else if (i < 20) {
+      WWF.player.sceneId = 'main_lake';
+      WWF.player.inBoat = true;
+      WWF.player.equippedBoat = i % 2 === 0 ? 'rowboat' : 'spirit_boat';
+      WWF.player.worldX = 1350 + (i - 10) * 75;
+    } else {
+      WWF.player.sceneId = 'reed_channel';
+      WWF.player.inBoat = true;
+      WWF.player.channelX = 220 + (i - 20) * 85;
+    }
+    WWF.game.time += 1 / 60;
+    WWF.updateSceneAndMovement(1 / 60);
+    WWF.renderScene();
+  }
+
+  assert.equal(metrics.linearGradients, baseLinear, '持续移动 30 帧不应新创建任何 LinearGradient');
+  assert.equal(metrics.radialGradients, baseRadial, '持续移动 30 帧不应新创建任何 RadialGradient');
+});
+
+test('全钓鱼状态机(蓄力/等钩闪光鮟鱇/咬钩/QTE/飞鱼)渲染零 shadowBlur', () => {
+  const { WWF, metrics } = loadSceneSandbox();
+  WWF.initScene();
+  WWF.ROD_UPGRADES = [
+    { level: 1, zoneSize: 0.24 },
+    { level: 2, zoneSize: 0.27 },
+    { level: 3, zoneSize: 0.30 },
+    { level: 4, zoneSize: 0.33 },
+    { level: 5, zoneSize: 0.36 }
+  ];
+  WWF.RARITIES = {
+    common: { color: '#94a3b8' },
+    rare: { color: '#38bdf8' },
+    epic: { color: '#c084fc' },
+    legendary: { color: '#fbbf24' },
+    mythic: { color: '#f472b6' }
+  };
+  WWF.player.rodLevel = 5;
+  WWF.player.inBoat = true;
+  WWF.player.equippedBoat = 'spirit_boat';
+  WWF.player.worldX = 2050;
+  WWF.game.bobberX = 2120;
+  WWF.game.bobberY = 250;
+
+  const anglerRoll = {
+    fish: { id: 'sunken_angler', name: '深渊灯笼鮟鱇', rarity: 'mythic', difficulty: 0.85, speed: 0.65, erratic: 0.55 },
+    isShiny: true
+  };
+
+  const stateSetups = [
+    () => {
+      WWF.game.state = 'CHARGING';
+      WWF.game.chargePower = 0.78;
+    },
+    () => {
+      WWF.game.state = 'WAITING';
+      WWF.game.hookedRoll = anglerRoll;
+      WWF.game.approachingFish = { x: 2090, y: 270, size: 18, alpha: 0.5, isShiny: true };
+    },
+    () => {
+      WWF.game.state = 'BITING';
+      WWF.game.approachingFish = { x: 2115, y: 262, size: 18, alpha: 0.55, isShiny: true };
+    },
+    () => {
+      WWF.game.state = 'REELING';
+      WWF.game.qteActive = true;
+      WWF.game.qteTimer = 0.85;
+      WWF.game.qteMaxTime = 1.45;
+      WWF.game.reelFishPos = 0.52;
+      WWF.game.reelZonePos = 0.48;
+      WWF.game.reelProgress = 0.62;
+    },
+    () => {
+      WWF.game.state = 'LEAPING';
+      WWF.game.qteActive = false;
+      WWF.game.leapProgress = 0.48;
+      WWF.game.leapStartX = 2120;
+      WWF.game.leapStartY = 250;
+      WWF.game.leapEndX = 2050;
+      WWF.game.leapEndY = 205;
+      WWF.game.leapParticles = [
+        { x: 2100, y: 175, r: 3.8, color: '#fde047', life: 0.85 },
+        { x: 2090, y: 188, r: 3.0, color: '#f472b6', life: 0.65 }
+      ];
+    }
+  ];
+
+  for (const applyState of stateSetups) {
+    applyState();
+    WWF.game.time += 0.016;
+    WWF.renderScene();
+  }
+
+  assert.equal(metrics.nonZeroShadowBlur, 0, '任何垂钓演出的渲染状态均不应启用 shadowBlur');
+});
+
+test('高分屏像素预算 DPR 上限与手动极速流畅模式降分辨率生效', () => {
+  const { WWF } = loadSceneSandbox({ width: 1280, height: 600, devicePixelRatio: 2 });
+  WWF.initScene();
+
+  const autoPixels = WWF.canvas.width * WWF.canvas.height;
+  assert.ok(autoPixels <= 820000, `auto 模式像素总数应受预算约束 (actual=${autoPixels})`);
+
+  WWF.setPerfMode('smooth');
+  const smoothPixels = WWF.canvas.width * WWF.canvas.height;
+  assert.ok(smoothPixels <= 520000, `smooth 模式像素总数应进一步降低 (actual=${smoothPixels})`);
+  assert.ok(smoothPixels < autoPixels, 'smooth 模式总渲染像素应严格低于 auto 模式');
 });

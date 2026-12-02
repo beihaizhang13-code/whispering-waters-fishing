@@ -155,6 +155,9 @@
 
         // 自由移动与船只系统
         worldX: 760,            // 初始位于微风木栈桥
+        sceneId: 'main_lake',   // 当前所在开放世界场景 ID
+        sceneX: 760,            // 当前场景内的横向坐标
+        discoveredLocations: [],
         inBoat: false,
         unlockedBoats: ['none'], // 'none', 'rowboat', 'spirit_boat'
         equippedBoat: 'none',
@@ -184,6 +187,7 @@
         isHolding: false,
 
         // 角色移动与相机跟随
+        portalCooldown: 0,
         moveLeft: false,
         moveRight: false,
         lastMoveDir: 0,         // SOCD 后按优先方向: -1 | 0 | 1
@@ -266,10 +270,228 @@
     };
 
     // ------------------------------------------------------------------------
-    // 跨模块工具函数：根据世界 X 坐标获取所属生态区
+    // 多场景开放世界数据契约 (WWF.SCENES) 与跨模块坐标/生态工具函数
     // ------------------------------------------------------------------------
-    WWF.getBiomeAtX = function (worldX) {
-        const clamped = Math.max(0, Math.min(WWF.WORLD_WIDTH - 1, worldX));
+    WWF.DEFAULT_SCENE_ID = 'main_lake';
+    WWF.MAIN_LAKE_SAFE_X = 760;
+
+    WWF.SCENES = {
+        main_lake: {
+            id: 'main_lake',
+            name: '微风主湖',
+            width: 2400,
+            requiresBoat: false,
+            minBoatX: 120,
+            maxBoatX: 2345,
+            freeBoatZoneMaxX: 1180,
+            autoBoardThresholdX: 1160,
+            walkableRanges: [
+                { id: 'shore_and_pier', minX: 48, maxX: 1160, autoBoardRight: true },
+                { id: 'emerald_islet_shore', minX: 1410, maxX: 1620, autoBoardRight: false }
+            ],
+            docks: [
+                {
+                    id: 'islet_west_dock',
+                    name: '湖心岛西码头',
+                    x: 1395,
+                    boatMinX: 1325,
+                    boatMaxX: 1435,
+                    landMinX: 1410,
+                    landMaxX: 1460,
+                    landX: 1425,
+                    landFacing: 1,
+                    boatX: 1360,
+                    boatFacing: -1
+                },
+                {
+                    id: 'islet_east_dock',
+                    name: '湖心岛东码头',
+                    x: 1635,
+                    boatMinX: 1600,
+                    boatMaxX: 1695,
+                    landMinX: 1570,
+                    landMaxX: 1620,
+                    landX: 1605,
+                    landFacing: -1,
+                    boatX: 1665,
+                    boatFacing: 1
+                }
+            ],
+            portals: [
+                {
+                    id: 'portal_main_to_channel_west',
+                    sceneId: 'main_lake',
+                    name: '浅滩水道口',
+                    label: '驶入芦苇水道',
+                    x: 165,
+                    minX: 120,
+                    maxX: 210,
+                    requiresBoat: true,
+                    transportMode: 'boat',
+                    targetSceneId: 'reed_channel',
+                    targetX: 220,
+                    targetFacing: 1,
+                    targetInBoat: true
+                },
+                {
+                    id: 'portal_main_to_channel_east',
+                    sceneId: 'main_lake',
+                    name: '湖心岛东水道口',
+                    label: '驶入芦苇水道',
+                    x: 1755,
+                    minX: 1715,
+                    maxX: 1795,
+                    requiresBoat: true,
+                    transportMode: 'boat',
+                    targetSceneId: 'reed_channel',
+                    targetX: 1120,
+                    targetFacing: -1,
+                    targetInBoat: true
+                }
+            ],
+            fishingSpots: [],
+            resolveBiomeIdAtX(x) {
+                const safeX = Number.isFinite(x) ? x : 0;
+                const clamped = Math.max(0, Math.min((WWF.WORLD_WIDTH || 2400) - 1, safeX));
+                for (const b of WWF.BIOMES) {
+                    if (clamped >= b.minX && clamped < b.maxX) return b.id;
+                }
+                return WWF.BIOMES[WWF.BIOMES.length - 1].id;
+            }
+        },
+        reed_channel: {
+            id: 'reed_channel',
+            name: '芦苇水道',
+            width: 1360,
+            requiresBoat: true,
+            minBoatX: 80,
+            maxBoatX: 1280,
+            freeBoatZoneMaxX: -1,
+            autoBoardThresholdX: null,
+            walkableRanges: [],
+            docks: [],
+            portals: [
+                {
+                    id: 'portal_channel_to_main_west',
+                    sceneId: 'reed_channel',
+                    name: '水道西出口',
+                    label: '返回芦苇浅滩',
+                    x: 110,
+                    minX: 60,
+                    maxX: 160,
+                    requiresBoat: true,
+                    transportMode: 'boat',
+                    targetSceneId: 'main_lake',
+                    targetX: 270,
+                    targetFacing: 1,
+                    targetInBoat: true
+                },
+                {
+                    id: 'portal_channel_to_main_east',
+                    sceneId: 'reed_channel',
+                    name: '水道东出口',
+                    label: '返回湖心岛东侧',
+                    x: 1235,
+                    minX: 1185,
+                    maxX: 1285,
+                    requiresBoat: true,
+                    transportMode: 'boat',
+                    targetSceneId: 'main_lake',
+                    targetX: 1665,
+                    targetFacing: -1,
+                    targetInBoat: true
+                }
+            ],
+            fishingSpots: [
+                {
+                    id: 'reed_channel_hidden_pool',
+                    name: '幽芦秘潭',
+                    minX: 560,
+                    maxX: 800,
+                    biomeId: 'islet',
+                    depthBonus: 1
+                }
+            ],
+            resolveBiomeIdAtX(x) {
+                const safeX = Number.isFinite(x) ? x : 0;
+                return safeX < 420 ? 'reed' : 'islet';
+            }
+        }
+    };
+
+    WWF.getScene = function (sceneId) {
+        return WWF.SCENES[sceneId] || WWF.SCENES.main_lake;
+    };
+
+    WWF.getCurrentScene = function () {
+        return WWF.getScene(WWF.player && WWF.player.sceneId);
+    };
+
+    WWF.getSceneWidth = function (sceneId) {
+        return WWF.getScene(sceneId || (WWF.player && WWF.player.sceneId)).width;
+    };
+
+    WWF.getPlayerX = function () {
+        const p = WWF.player;
+        if (!p) return WWF.MAIN_LAKE_SAFE_X;
+        if (p.sceneId && p.sceneId !== 'main_lake') {
+            return Number.isFinite(p.sceneX) ? p.sceneX : 0;
+        }
+        return Number.isFinite(p.worldX) ? p.worldX : WWF.MAIN_LAKE_SAFE_X;
+    };
+
+    WWF.setPlayerX = function (x) {
+        const p = WWF.player;
+        if (!p) return x;
+        p.sceneX = x;
+        if (!p.sceneId || p.sceneId === 'main_lake') {
+            p.worldX = x;
+        }
+        return x;
+    };
+
+    WWF.getWalkableRangeAtX = function (x, sceneId) {
+        const scene = WWF.getScene(sceneId || (WWF.player && WWF.player.sceneId));
+        const ranges = scene.walkableRanges || [];
+        for (const r of ranges) {
+            if (x >= r.minX && x <= r.maxX) return r;
+        }
+        return null;
+    };
+
+    WWF.getActiveDock = function (x, inBoat, sceneId) {
+        const scene = WWF.getScene(sceneId || (WWF.player && WWF.player.sceneId));
+        const docks = scene.docks || [];
+        for (const d of docks) {
+            const matched = inBoat
+                ? (x >= d.boatMinX && x <= d.boatMaxX)
+                : (x >= d.landMinX && x <= d.landMaxX);
+            if (matched) return d;
+        }
+        return null;
+    };
+
+    WWF.getActivePortal = function (x, sceneId) {
+        const scene = WWF.getScene(sceneId || (WWF.player && WWF.player.sceneId));
+        const portals = scene.portals || [];
+        for (const p of portals) {
+            if (x >= p.minX && x <= p.maxX) return p;
+        }
+        return null;
+    };
+
+    WWF.getBiomeAtX = function (x, sceneId) {
+        const scene = WWF.getScene(sceneId || (WWF.player && WWF.player.sceneId));
+        const biomeId = scene && typeof scene.resolveBiomeIdAtX === 'function'
+            ? scene.resolveBiomeIdAtX(x)
+            : null;
+        if (biomeId) {
+            const matched = WWF.BIOMES.find(b => b.id === biomeId);
+            if (matched) return matched;
+        }
+        const width = (scene && scene.width) || WWF.WORLD_WIDTH || 2400;
+        const safeX = Number.isFinite(x) ? x : 0;
+        const clamped = Math.max(0, Math.min(width - 1, safeX));
         for (const b of WWF.BIOMES) {
             if (clamped >= b.minX && clamped < b.maxX) return b;
         }
@@ -277,7 +499,7 @@
     };
 
     WWF.getCurrentBiome = function () {
-        return WWF.getBiomeAtX(WWF.player.worldX);
+        return WWF.getBiomeAtX(WWF.getPlayerX(), WWF.getCurrentScene().id);
     };
 
 })();

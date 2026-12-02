@@ -16,6 +16,25 @@
     let lastGoldenTideSec = -1;
     let cachedGoldenTideTimeEl = null;
 
+    function getSafeScene() {
+        return WWF.getCurrentScene ? WWF.getCurrentScene() : { id: 'main_lake', width: WWF.WORLD_WIDTH || 2400 };
+    }
+
+    function getSafeSceneWidth() {
+        return WWF.getSceneWidth ? WWF.getSceneWidth() : (getSafeScene().width || WWF.WORLD_WIDTH || 2400);
+    }
+
+    function getSafePlayerX() {
+        if (WWF.getPlayerX) return WWF.getPlayerX();
+        const player = WWF.player;
+        return (player && Number.isFinite(player.worldX)) ? player.worldX : 760;
+    }
+
+    function getSafeBiomeAtX(x, sceneId) {
+        if (WWF.getBiomeAtX) return WWF.getBiomeAtX(x, sceneId || getSafeScene().id);
+        return { index: 1, name: '微风木栈桥', baseDepthBonus: 1 };
+    }
+
     // ------------------------------------------------------------------------
     // 1. 纯函数七维动态加权概率计算引擎 (可注入显式参数与随机源)
     // ------------------------------------------------------------------------
@@ -214,7 +233,9 @@
     WWF.rollFish = function (baitId, depthZone, rng = Math.random) {
         const player = WWF.player;
         const game = WWF.game;
-        const landingBiome = WWF.getBiomeAtX(game.targetBobberX || player.worldX);
+        const scene = getSafeScene();
+        const playerX = getSafePlayerX();
+        const landingBiome = getSafeBiomeAtX(game.targetBobberX || playerX, scene.id);
         const rolled = WWF.rollFishWithRng({
             baitId,
             depthZone,
@@ -283,9 +304,10 @@
         const maxThrow = cw < 580 ? Math.min(rawMaxThrow, Math.max(165, cw * 0.56)) : rawMaxThrow;
         const throwDist = minThrow + (maxThrow - minThrow) * effectivePower;
 
+        const sceneW = getSafeSceneWidth();
         const dir = (game && game.facing) || 1;
         let targetX = tip.tipX + dir * throwDist;
-        targetX = Math.max(50, Math.min(WWF.WORLD_WIDTH - 50, targetX));
+        targetX = Math.max(50, Math.min(sceneW - 50, targetX));
         const targetY = waterY + 18 + effectivePower * (ch * 0.14);
 
         return { effectivePower, targetX, targetY };
@@ -313,7 +335,9 @@
             if (WWF.updateHUD) WWF.updateHUD();
         }
 
-        const tip = WWF.getRodTip ? WWF.getRodTip() : { tipX: player.worldX + 40, tipY: 180 };
+        const scene = getSafeScene();
+        const playerX = getSafePlayerX();
+        const tip = WWF.getRodTip ? WWF.getRodTip() : { tipX: playerX + 40, tipY: 180 };
         const { effectivePower, targetX, targetY } = computeCastTarget(tip, game.chargePower);
 
         game.castStartX = tip.tipX;
@@ -322,12 +346,21 @@
         game.targetBobberY = targetY;
 
         // 综合蓄力远近与落点海域的基础深度判定深浅水区
-        const landingBiome = WWF.getBiomeAtX(targetX);
+        const landingBiome = getSafeBiomeAtX(targetX, scene.id);
+        let spotDepthBonus = 0;
+        if (Array.isArray(scene.fishingSpots)) {
+            for (const spot of scene.fishingSpots) {
+                if (targetX >= spot.minX && targetX <= spot.maxX) {
+                    spotDepthBonus = Math.max(spotDepthBonus, spot.depthBonus || 0);
+                }
+            }
+        }
+        const effectiveDepthBonus = (landingBiome.baseDepthBonus || 0) + spotDepthBonus;
         let rawZone = effectivePower < 0.36 ? 0 : (effectivePower < 0.70 ? 1 : 2);
-        if (landingBiome.baseDepthBonus >= 2) {
+        if (effectiveDepthBonus >= 2) {
             rawZone = Math.max(1, rawZone);
             if (effectivePower >= 0.48) rawZone = 2;
-        } else if (landingBiome.baseDepthBonus === 1 && effectivePower >= 0.62) {
+        } else if (effectiveDepthBonus === 1 && effectivePower >= 0.62) {
             rawZone = 2;
         }
         game.depthZone = rawZone;
@@ -497,7 +530,7 @@
         game.leapProgress = 0;
         game.leapStartX = game.bobberX;
         game.leapStartY = game.bobberY;
-        game.leapEndX = player.worldX + (game.facing || 1) * 16;
+        game.leapEndX = getSafePlayerX() + (game.facing || 1) * 16;
         game.leapEndY = waterY - 46;
         game.leapParticles = [];
         game.screenShake = 8;
@@ -744,7 +777,7 @@
             if (game.qteTimer <= 0) {
                 game.qteActive = false;
                 hideQTEBanner();
-                if (WWF. updateActionUI) WWF.updateActionUI();
+                if (WWF.updateActionUI) WWF.updateActionUI();
             }
         }
 
@@ -846,7 +879,7 @@
             game.reelTension = Math.min(1, game.reelTension + dt * 2.0);
 
             // 把浮漂慢慢朝玩家拉近
-            const pullTargetX = player.worldX + (game.facing || 1) * 75;
+            const pullTargetX = getSafePlayerX() + (game.facing || 1) * 75;
             game.bobberX += (pullTargetX - game.bobberX) * dt * 0.65;
             if (Math.random() < dt * 7) {
                 if (WWF.addSplash) WWF.addSplash(game.bobberX, game.bobberY, 2, 0.75);
@@ -870,10 +903,22 @@
     // ------------------------------------------------------------------------
     // 5. 画布钓鱼覆盖层渲染 (鱼线、浮漂、水下鱼影、飞鱼抛物线、QTE 与遛鱼面板)
     // ------------------------------------------------------------------------
+    const overlayGradCache = {
+        chargeBarW: 0,
+        chargeGrad: null,
+        reelTrackW: 0,
+        reelProgGrad: null,
+        beamKey: '',
+        beamGrad: null,
+        miniMapKey: '',
+        miniMapCanvas: null,
+        miniMapW: 0,
+        miniMapH: 0
+    };
+
     WWF.renderFishingOverlays = function (ctx, cw, ch, cameraX) {
         const game = WWF.game;
-        const player = WWF.player;
-        const tip = WWF.getRodTip ? WWF.getRodTip() : { tipX: player.worldX + 40, tipY: 180 };
+        const tip = WWF.getRodTip ? WWF.getRodTip() : { tipX: getSafePlayerX() + 40, tipY: 180 };
         const tipScreenX = tip.tipX - cameraX;
         const tipScreenY = tip.tipY;
 
@@ -894,8 +939,14 @@
             ctx.translate(afScreenX, af.y);
             ctx.scale(dir, 1);
             if (af.isShiny) {
-                ctx.shadowColor = '#fde047';
-                ctx.shadowBlur = 12;
+                if (typeof WWF.drawGlowSprite === 'function') {
+                    WWF.drawGlowSprite(ctx, 'gold', 0, 0, af.size * 1.45, Math.min(0.65, af.alpha * 0.9));
+                } else {
+                    ctx.fillStyle = `rgba(253, 224, 71, ${(af.alpha * 0.35).toFixed(2)})`;
+                    ctx.beginPath();
+                    ctx.ellipse(0, 0, af.size * 1.35, af.size * 0.72, 0, 0, Math.PI * 2);
+                    ctx.fill();
+                }
             }
             ctx.fillStyle = fillCol;
 
@@ -983,14 +1034,14 @@
                 ctx.quadraticCurveTo(af.size * 0.95, -af.size * 0.78, lureX, lureY);
                 ctx.stroke();
 
-                const lureGrad = ctx.createRadialGradient(lureX, lureY, 0.5, lureX, lureY, glowR);
-                lureGrad.addColorStop(0, `rgba(165, 243, 252, ${(af.alpha * 1.35 * lurePulse).toFixed(2)})`);
-                lureGrad.addColorStop(0.45, `rgba(56, 189, 248, ${(af.alpha * 0.65 * lurePulse).toFixed(2)})`);
-                lureGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
-                ctx.fillStyle = lureGrad;
-                ctx.beginPath();
-                ctx.arc(lureX, lureY, glowR, 0, Math.PI * 2);
-                ctx.fill();
+                if (typeof WWF.drawGlowSprite === 'function') {
+                    WWF.drawGlowSprite(ctx, 'cyan', lureX, lureY, glowR, Math.min(0.95, af.alpha * 1.2 * lurePulse));
+                } else {
+                    ctx.fillStyle = `rgba(56, 189, 248, ${(Math.min(0.65, af.alpha * 0.85 * lurePulse)).toFixed(2)})`;
+                    ctx.beginPath();
+                    ctx.arc(lureX, lureY, glowR, 0, Math.PI * 2);
+                    ctx.fill();
+                }
 
                 ctx.fillStyle = `rgba(224, 242, 254, ${Math.min(0.95, af.alpha * 1.5 * lurePulse).toFixed(2)})`;
                 ctx.beginPath();
@@ -1102,53 +1153,191 @@
         renderBiomeMiniMap(ctx, cw, ch);
     };
 
+    function drawMiniMapStaticLayer(mctx, mx, my, mapW, mapH, scene, sceneW, isMobile) {
+        // 半透明磨砂底框
+        mctx.fillStyle = 'rgba(15, 23, 42, 0.76)';
+        mctx.beginPath();
+        mctx.roundRect(mx - 6, my - 4, mapW + 12, mapH + 8, 10);
+        mctx.fill();
+        mctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+        mctx.lineWidth = 1;
+        mctx.stroke();
+
+        if (scene.id === 'reed_channel') {
+            // 「芦苇水道」独立简图雷达：西侧芦苇段 + 幽芦秘潭 + 湖心岛暗流段
+            const splitX = mx + (420 / sceneW) * mapW;
+            mctx.fillStyle = 'rgba(16, 185, 129, 0.38)';
+            mctx.beginPath();
+            mctx.roundRect(mx + 1, my, Math.max(8, splitX - mx - 2), mapH, 5);
+            mctx.fill();
+
+            mctx.fillStyle = 'rgba(13, 148, 136, 0.42)';
+            mctx.beginPath();
+            mctx.roundRect(splitX + 1, my, Math.max(8, mx + mapW - splitX - 2), mapH, 5);
+            mctx.fill();
+
+            // 中央「幽芦秘潭」(560..800)
+            const spots = Array.isArray(scene.fishingSpots) && scene.fishingSpots.length > 0
+                ? scene.fishingSpots
+                : [{ name: '幽芦秘潭', minX: 560, maxX: 800 }];
+            for (const spot of spots) {
+                const sx = mx + Math.max(0, Math.min(1, spot.minX / sceneW)) * mapW;
+                const sw = Math.max(8, ((spot.maxX - spot.minX) / sceneW) * mapW);
+                mctx.fillStyle = 'rgba(45, 212, 191, 0.46)';
+                mctx.beginPath();
+                mctx.roundRect(sx, my + 1, sw, mapH - 2, 4);
+                mctx.fill();
+                mctx.strokeStyle = 'rgba(153, 246, 228, 0.72)';
+                mctx.lineWidth = 1;
+                mctx.stroke();
+
+                if (!isMobile) {
+                    mctx.fillStyle = 'rgba(204, 251, 241, 0.92)';
+                    mctx.font = 'bold 9px "Noto Sans SC", sans-serif';
+                    mctx.textAlign = 'center';
+                    mctx.textBaseline = 'middle';
+                    mctx.fillText('秘潭', sx + sw * 0.5, my + mapH * 0.5 + 0.5);
+                }
+            }
+
+            // 西/东出口航标三角 (x=110, x=1235)
+            const portals = Array.isArray(scene.portals) && scene.portals.length > 0
+                ? scene.portals
+                : [{ x: 110 }, { x: 1235 }];
+            for (const p of portals) {
+                const ex = mx + Math.max(0, Math.min(1, p.x / sceneW)) * mapW;
+                const cy = my + mapH * 0.5;
+                const dir = p.x < sceneW * 0.5 ? -1 : 1;
+                const triR = isMobile ? 3.2 : 4.2;
+
+                mctx.fillStyle = 'rgba(52, 211, 153, 0.28)';
+                mctx.beginPath();
+                mctx.arc(ex, cy, triR + 2.5, 0, Math.PI * 2);
+                mctx.fill();
+
+                mctx.fillStyle = '#6ee7b7';
+                mctx.beginPath();
+                mctx.moveTo(ex + dir * triR, cy);
+                mctx.lineTo(ex - dir * triR * 0.75, cy - triR * 0.85);
+                mctx.lineTo(ex - dir * triR * 0.75, cy + triR * 0.85);
+                mctx.closePath();
+                mctx.fill();
+            }
+        } else {
+            // 主湖四大生态区色带
+            const biomeColors = [
+                'rgba(16, 185, 129, 0.38)',
+                'rgba(14, 165, 233, 0.38)',
+                'rgba(6, 182, 212, 0.42)',
+                'rgba(99, 102, 241, 0.45)'
+            ];
+            const segW = mapW / 4;
+            for (let i = 0; i < 4; i++) {
+                mctx.fillStyle = biomeColors[i];
+                mctx.beginPath();
+                mctx.roundRect(mx + i * segW + 1, my, segW - 2, mapH, 5);
+                mctx.fill();
+            }
+
+            // 湖心岛西/东码头青色小标点 (x=1395, x=1635)
+            const docks = Array.isArray(scene.docks) && scene.docks.length > 0
+                ? scene.docks
+                : [{ x: 1395 }, { x: 1635 }];
+            for (const d of docks) {
+                const dx = mx + Math.max(0, Math.min(1, d.x / sceneW)) * mapW;
+                const dy = my + mapH * 0.5;
+                mctx.fillStyle = 'rgba(34, 211, 238, 0.32)';
+                mctx.beginPath();
+                mctx.arc(dx, dy, isMobile ? 3.5 : 4.5, 0, Math.PI * 2);
+                mctx.fill();
+                mctx.fillStyle = '#22d3ee';
+                mctx.beginPath();
+                mctx.arc(dx, dy, isMobile ? 1.8 : 2.5, 0, Math.PI * 2);
+                mctx.fill();
+            }
+
+            // 浅滩与湖心岛东侧水道入口翠绿三角标记 (x=165, x=1755)
+            const portals = Array.isArray(scene.portals) && scene.portals.length > 0
+                ? scene.portals
+                : [{ x: 165 }, { x: 1755 }];
+            for (const p of portals) {
+                const pxMark = mx + Math.max(0, Math.min(1, p.x / sceneW)) * mapW;
+                const pyMark = my + mapH * 0.5;
+                const r = isMobile ? 3.0 : 4.0;
+                mctx.fillStyle = 'rgba(16, 185, 129, 0.30)';
+                mctx.beginPath();
+                mctx.arc(pxMark, pyMark, r + 2.2, 0, Math.PI * 2);
+                mctx.fill();
+
+                mctx.fillStyle = '#34d399';
+                mctx.beginPath();
+                mctx.moveTo(pxMark, pyMark - r);
+                mctx.lineTo(pxMark - r * 0.88, pyMark + r * 0.78);
+                mctx.lineTo(pxMark + r * 0.88, pyMark + r * 0.78);
+                mctx.closePath();
+                mctx.fill();
+            }
+        }
+    }
+
     function renderBiomeMiniMap(ctx, cw, ch) {
         const player = WWF.player;
         const game = WWF.game;
         if (!player || !game || cw < 280) return;
 
+        const scene = WWF.getCurrentScene ? WWF.getCurrentScene() : { id: 'main_lake', width: 2400 };
+        const sceneW = scene.width || WWF.WORLD_WIDTH || 2400;
+        const playerX = WWF.getPlayerX ? WWF.getPlayerX() : (player.worldX || 760);
+
         const isMobile = cw < 640;
-        const mapW = isMobile ? Math.min(240, cw - 36) : Math.min(320, cw * 0.34);
+        const mapW = isMobile ? Math.min(240, cw - 36) : Math.min(260, Math.max(168, cw * 0.24));
         const mapH = isMobile ? 11 : 18;
-        const mx = (cw - mapW) * 0.5;
-        const my = ch - (isMobile ? 18 : 28);
-        const worldW = WWF.WORLD_WIDTH || 2400;
+        const mx = isMobile ? (cw - mapW) * 0.5 : (cw - mapW - 18);
+        const my = ch - (isMobile ? 18 : 30);
+        const dpr = WWF.dpr || 1;
 
         ctx.save();
-        // 半透明磨砂底框
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.76)';
-        ctx.beginPath();
-        ctx.roundRect(mx - 6, my - 4, mapW + 12, mapH + 8, 10);
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-
-        // 四大生态区色带
-        const biomeColors = [
-            'rgba(16, 185, 129, 0.38)',
-            'rgba(14, 165, 233, 0.38)',
-            'rgba(6, 182, 212, 0.42)',
-            'rgba(99, 102, 241, 0.45)'
-        ];
-        const segW = mapW / 4;
-        for (let i = 0; i < 4; i++) {
-            ctx.fillStyle = biomeColors[i];
-            ctx.beginPath();
-            ctx.roundRect(mx + i * segW + 1, my, segW - 2, mapH, 5);
-            ctx.fill();
+        if (typeof WWF.createOffscreenCanvas === 'function') {
+            const mmKey = `${scene.id}|${Math.round(mapW)}|${mapH}|${isMobile ? 1 : 0}|${dpr}`;
+            if (overlayGradCache.miniMapKey !== mmKey || !overlayGradCache.miniMapCanvas) {
+                const padW = mapW + 16;
+                const padH = mapH + 12;
+                const off = WWF.createOffscreenCanvas(Math.ceil(padW * dpr), Math.ceil(padH * dpr));
+                if (off) {
+                    off.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                    drawMiniMapStaticLayer(off.ctx, 8, 6, mapW, mapH, scene, sceneW, isMobile);
+                    overlayGradCache.miniMapKey = mmKey;
+                    overlayGradCache.miniMapCanvas = off.canvas;
+                    overlayGradCache.miniMapW = padW;
+                    overlayGradCache.miniMapH = padH;
+                } else {
+                    overlayGradCache.miniMapCanvas = null;
+                }
+            }
+        }
+        if (overlayGradCache.miniMapCanvas) {
+            ctx.drawImage(
+                overlayGradCache.miniMapCanvas,
+                mx - 8,
+                my - 6,
+                overlayGradCache.miniMapW,
+                overlayGradCache.miniMapH
+            );
+        } else {
+            drawMiniMapStaticLayer(ctx, mx, my, mapW, mapH, scene, sceneW, isMobile);
         }
 
         // 当前相机视野框
-        const camRatio = Math.max(0, Math.min(1, (game.cameraX || 0) / worldW));
-        const viewW = Math.min(mapW, (cw / worldW) * mapW);
+        const camRatio = Math.max(0, Math.min(1, (game.cameraX || 0) / sceneW));
+        const viewW = Math.min(mapW, (cw / sceneW) * mapW);
+        const viewX = mx + Math.max(0, Math.min(mapW - viewW, camRatio * mapW));
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
         ctx.lineWidth = 1;
-        ctx.strokeRect(mx + camRatio * mapW, my, viewW, mapH);
+        ctx.strokeRect(viewX, my, viewW, mapH);
 
         // 浮漂落点标记 (若已抛竿)
         if (game.state === 'WAITING' || game.state === 'BITING' || game.state === 'REELING') {
-            const bobX = mx + Math.max(0, Math.min(1, game.bobberX / worldW)) * mapW;
+            const bobX = mx + Math.max(0, Math.min(1, game.bobberX / sceneW)) * mapW;
             ctx.fillStyle = '#ef4444';
             ctx.beginPath();
             ctx.arc(bobX, my + mapH * 0.5, 3.2, 0, Math.PI * 2);
@@ -1156,7 +1345,7 @@
         }
 
         // 玩家实时坐标标记 (轻量光晕圆替代 shadowBlur)
-        const px = mx + Math.max(0, Math.min(1, (player.worldX || 760) / worldW)) * mapW;
+        const px = mx + Math.max(0, Math.min(1, playerX / sceneW)) * mapW;
         const py = my + mapH * 0.5;
         ctx.fillStyle = 'rgba(245, 158, 11, 0.35)';
         ctx.beginPath();
@@ -1180,31 +1369,43 @@
         const curY = game.leapStartY + (game.leapEndY - game.leapStartY) * t - arcH;
         const curScreenX = curWorldX - cameraX;
 
-        // 绘制流光粒子尾迹
-        for (const p of game.leapParticles) {
+        // 绘制流光粒子尾迹 (无 shadowBlur，外层光晕+高亮核心)
+        if (game.leapParticles.length > 0) {
             ctx.save();
-            ctx.globalAlpha = Math.max(0, p.life);
-            ctx.fillStyle = p.color;
-            ctx.shadowColor = p.color;
-            ctx.shadowBlur = 10;
-            ctx.beginPath();
-            ctx.arc(p.x - cameraX, p.y, p.r, 0, Math.PI * 2);
-            ctx.fill();
+            for (let i = 0; i < game.leapParticles.length; i++) {
+                const p = game.leapParticles[i];
+                const px = p.x - cameraX;
+                const life = Math.max(0, p.life);
+                ctx.fillStyle = p.color;
+                ctx.globalAlpha = life * 0.32;
+                ctx.beginPath();
+                ctx.arc(px, p.y, p.r * 2.1, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.globalAlpha = life;
+                ctx.beginPath();
+                ctx.arc(px, p.y, p.r, 0, Math.PI * 2);
+                ctx.fill();
+            }
             ctx.restore();
         }
 
-        // 绘制破水品质光柱（传说/神话/闪光专属）
+        // 绘制破水品质光柱（传说/神话/闪光专属，缓存垂直渐变 + 局部平移）
         const rInfo = WWF.RARITIES[roll.fish.rarity] || WWF.RARITIES.common;
         if (roll.fish.rarity === 'mythic' || roll.fish.rarity === 'legendary' || roll.isShiny) {
             const startScreenX = game.leapStartX - cameraX;
-            const beamGrad = ctx.createLinearGradient(0, game.leapStartY - 180, 0, game.leapStartY + 20);
-            beamGrad.addColorStop(0, 'rgba(255,255,255,0)');
-            beamGrad.addColorStop(0.7, rInfo.color + '44');
-            beamGrad.addColorStop(1, rInfo.color + 'AA');
+            if (overlayGradCache.beamKey !== rInfo.color || !overlayGradCache.beamGrad) {
+                const beamGrad = ctx.createLinearGradient(0, -180, 0, 20);
+                beamGrad.addColorStop(0, 'rgba(255,255,255,0)');
+                beamGrad.addColorStop(0.7, rInfo.color + '44');
+                beamGrad.addColorStop(1, rInfo.color + 'AA');
+                overlayGradCache.beamKey = rInfo.color;
+                overlayGradCache.beamGrad = beamGrad;
+            }
             ctx.save();
+            ctx.translate(startScreenX, game.leapStartY);
             ctx.globalAlpha = Math.max(0, 1 - t * 0.9);
-            ctx.fillStyle = beamGrad;
-            ctx.fillRect(startScreenX - 24, game.leapStartY - 180, 48, 200);
+            ctx.fillStyle = overlayGradCache.beamGrad;
+            ctx.fillRect(-24, -180, 48, 200);
             ctx.restore();
         }
 
@@ -1255,12 +1456,16 @@
             });
         }
 
-        // 收缩金色瞄准环
+        // 收缩金色瞄准环 (双环替代 shadowBlur)
         const ringR = 20 + (1 - progress) * 24;
+        ctx.strokeStyle = 'rgba(244, 63, 94, 0.45)';
+        ctx.lineWidth = 8;
+        ctx.beginPath();
+        ctx.arc(qx, qy, ringR, 0, Math.PI * 2);
+        ctx.stroke();
+
         ctx.strokeStyle = '#fde047';
         ctx.lineWidth = 3;
-        ctx.shadowColor = '#f43f5e';
-        ctx.shadowBlur = 12;
         ctx.beginPath();
         ctx.arc(qx, qy, ringR, 0, Math.PI * 2);
         ctx.stroke();
@@ -1291,9 +1496,10 @@
         ctx.restore();
 
         // 玩家头顶/侧上方蓄力条
+        const scene = getSafeScene();
         const barW = cw < 520 ? Math.min(235, cw - 36) : Math.min(220, cw * 0.44);
         const barH = 14;
-        const playerScreenX = player.worldX - cameraX;
+        const playerScreenX = getSafePlayerX() - cameraX;
         const x = Math.max(16, Math.min(cw - barW - 16, playerScreenX - barW * 0.3));
         const y = Math.max(66, waterY - 102);
 
@@ -1306,26 +1512,38 @@
         ctx.lineWidth = 1.2;
         ctx.stroke();
 
-        const landingBiome = WWF.getBiomeAtX(predWorldX);
+        const landingBiome = getSafeBiomeAtX(predWorldX, scene.id);
+        let landingSpot = null;
+        if (Array.isArray(scene.fishingSpots)) {
+            landingSpot = scene.fishingSpots.find(s => predWorldX >= s.minX && predWorldX <= s.maxX) || null;
+        }
+        const locName = landingSpot ? `${landingBiome.name} · ${landingSpot.name}` : landingBiome.name;
         const zoneTxt = game.chargePower < 0.36 ? '浅水' : (game.chargePower < 0.70 ? '中水' : '深水 · 稀有加成!');
         ctx.fillStyle = '#e2e8f0';
         ctx.font = 'bold 11px "Noto Sans SC", sans-serif';
         ctx.textAlign = 'left';
-        ctx.fillText(`蓄力 ${Math.round(game.chargePower * 100)}% · ${landingBiome.name} (${zoneTxt})`, x, y - 8);
+        ctx.fillText(`蓄力 ${Math.round(game.chargePower * 100)}% · ${locName} (${zoneTxt})`, x, y - 8);
 
         ctx.fillStyle = '#1e293b';
         ctx.beginPath();
         ctx.roundRect(x, y, barW, barH, 7);
         ctx.fill();
 
-        const fillGrad = ctx.createLinearGradient(x, 0, x + barW, 0);
-        fillGrad.addColorStop(0, '#38bdf8');
-        fillGrad.addColorStop(0.55, '#34d399');
-        fillGrad.addColorStop(1, '#fbbf24');
-        ctx.fillStyle = fillGrad;
+        if (overlayGradCache.chargeBarW !== barW || !overlayGradCache.chargeGrad) {
+            const fillGrad = ctx.createLinearGradient(0, 0, barW, 0);
+            fillGrad.addColorStop(0, '#38bdf8');
+            fillGrad.addColorStop(0.55, '#34d399');
+            fillGrad.addColorStop(1, '#fbbf24');
+            overlayGradCache.chargeBarW = barW;
+            overlayGradCache.chargeGrad = fillGrad;
+        }
+        ctx.save();
+        ctx.translate(x, 0);
+        ctx.fillStyle = overlayGradCache.chargeGrad;
         ctx.beginPath();
-        ctx.roundRect(x, y, Math.max(8, barW * game.chargePower), barH, 7);
+        ctx.roundRect(0, y, Math.max(8, barW * game.chargePower), barH, 7);
         ctx.fill();
+        ctx.restore();
         ctx.restore();
     }
 
@@ -1335,14 +1553,19 @@
         const by = game.bobberY - 46 + Math.sin(game.time * 24) * 4;
 
         ctx.save();
+        if (typeof WWF.drawGlowSprite === 'function') {
+            WWF.drawGlowSprite(ctx, 'amber', bx, by, 38, 0.85);
+        } else {
+            ctx.fillStyle = 'rgba(251, 191, 36, 0.35)';
+            ctx.beginPath();
+            ctx.arc(bx, by, 32, 0, Math.PI * 2);
+            ctx.fill();
+        }
         ctx.fillStyle = '#f59e0b';
-        ctx.shadowColor = 'rgba(251, 191, 36, 0.95)';
-        ctx.shadowBlur = 18;
         ctx.beginPath();
         ctx.arc(bx, by, 22, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.shadowBlur = 0;
         ctx.strokeStyle = '#fef3c7';
         ctx.lineWidth = 3;
         ctx.stroke();
@@ -1469,14 +1692,21 @@
         ctx.roundRect(trackX, progY, trackW, progH, 5.5);
         ctx.fill();
 
-        const pGrad = ctx.createLinearGradient(trackX, 0, trackX + trackW, 0);
-        pGrad.addColorStop(0, '#f59e0b');
-        pGrad.addColorStop(0.5, '#38bdf8');
-        pGrad.addColorStop(1, '#34d399');
-        ctx.fillStyle = pGrad;
+        if (overlayGradCache.reelTrackW !== trackW || !overlayGradCache.reelProgGrad) {
+            const pGrad = ctx.createLinearGradient(0, 0, trackW, 0);
+            pGrad.addColorStop(0, '#f59e0b');
+            pGrad.addColorStop(0.5, '#38bdf8');
+            pGrad.addColorStop(1, '#34d399');
+            overlayGradCache.reelTrackW = trackW;
+            overlayGradCache.reelProgGrad = pGrad;
+        }
+        ctx.save();
+        ctx.translate(trackX, 0);
+        ctx.fillStyle = overlayGradCache.reelProgGrad;
         ctx.beginPath();
-        ctx.roundRect(trackX, progY, Math.max(6, trackW * game.reelProgress), progH, 5.5);
+        ctx.roundRect(0, progY, Math.max(6, trackW * game.reelProgress), progH, 5.5);
         ctx.fill();
+        ctx.restore();
 
         ctx.restore();
     }

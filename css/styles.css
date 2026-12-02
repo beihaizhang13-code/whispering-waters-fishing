@@ -1,5 +1,5 @@
 /* =====================================================================
-   《微风垂钓物语 2.0》全局样式与游戏专属动画
+   《微风垂钓物语 v2.2.0》全局样式与游戏专属动画
    ===================================================================== */
 * {
     box-sizing: border-box;
@@ -84,6 +84,47 @@ body {
     cursor: not-allowed;
 }
 
+/* 乘船按钮不可用态 (保持可点击以便弹提示) */
+#btnToggleBoat[data-state="disabled"],
+#mobileBtnToggleBoat[data-state="disabled"] {
+    opacity: 0.58;
+    background-color: rgba(51, 65, 85, 0.88);
+    border: 1px solid rgba(148, 163, 184, 0.45);
+    color: #cbd5e1;
+    filter: saturate(0.45);
+}
+
+/* 开放世界切区航道按钮 (基于 data-* 属性控制显隐与状态，避免修改 className) */
+#mobileBtnScenePortal {
+    position: absolute;
+}
+#btnScenePortal[data-visible="false"],
+#mobileBtnScenePortal[data-visible="false"] {
+    display: none;
+}
+#btnScenePortal[data-visible="true"],
+#mobileBtnScenePortal[data-visible="true"] {
+    display: inline-flex;
+}
+@media (min-width: 640px) {
+    #mobileBtnScenePortal[data-visible="true"] {
+        display: none;
+    }
+}
+#btnScenePortal[data-state="ready"],
+#mobileBtnScenePortal[data-state="ready"] {
+    background: linear-gradient(180deg, #10b981 0%, #047857 100%);
+    border-color: #6ee7b7;
+    color: #ffffff;
+}
+#btnScenePortal[data-state="locked"],
+#mobileBtnScenePortal[data-state="locked"] {
+    background: linear-gradient(180deg, rgba(71, 85, 105, 0.94) 0%, rgba(30, 41, 59, 0.96) 100%);
+    border-color: rgba(251, 191, 36, 0.6);
+    color: #fde68a;
+    opacity: 0.88;
+}
+
 /* 主行动按钮：不同状态下的渐变与脉冲 */
 .btn-cast {
     background: linear-gradient(180deg, #38bdf8 0%, #0284c7 100%);
@@ -92,6 +133,7 @@ body {
 .btn-bite {
     background: linear-gradient(180deg, #fbbf24 0%, #ea580c 100%);
     border: 2px solid #fde68a;
+    box-shadow: 0 5px 0 rgba(154, 52, 18, 0.7), 0 0 22px rgba(251, 191, 36, 0.72);
     animation: pulseGlow 0.55s infinite alternate;
 }
 .btn-reel {
@@ -101,6 +143,7 @@ body {
 .btn-qte {
     background: linear-gradient(180deg, #f43f5e 0%, #be123c 100%);
     border: 2px solid #fda4af;
+    box-shadow: 0 5px 0 rgba(136, 19, 55, 0.8), 0 0 24px rgba(244, 63, 94, 0.82);
     animation: qtePulse 0.35s infinite alternate;
 }
 .btn-cancel {
@@ -110,23 +153,23 @@ body {
 
 @keyframes pulseGlow {
     from {
-        box-shadow: 0 5px 0 rgba(154, 52, 18, 0.7), 0 0 16px rgba(251, 191, 36, 0.5);
         transform: scale(1);
+        opacity: 0.94;
     }
     to {
-        box-shadow: 0 5px 0 rgba(154, 52, 18, 0.7), 0 0 32px rgba(251, 191, 36, 0.98);
-        transform: scale(1.035);
+        transform: scale(1.03);
+        opacity: 1;
     }
 }
 
 @keyframes qtePulse {
     from {
-        box-shadow: 0 5px 0 rgba(136, 19, 55, 0.8), 0 0 18px rgba(244, 63, 94, 0.6);
         transform: scale(1);
+        opacity: 0.94;
     }
     to {
-        box-shadow: 0 5px 0 rgba(136, 19, 55, 0.8), 0 0 38px rgba(251, 113, 133, 1);
-        transform: scale(1.05);
+        transform: scale(1.04);
+        opacity: 1;
     }
 }
 
@@ -446,7 +489,17 @@ svg.is-puffed .svg-fish-pec {
     border-radius: 1rem;
     overflow: hidden;
     contain: layout paint;
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6), inset 0 0 0 2px rgba(255, 255, 255, 0.12);
+    border: 1.5px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+}
+
+#fishingCanvas {
+    transform: translateZ(0);
+}
+
+.canvas-hud-layer {
+    transform: translateZ(0);
+    will-change: transform;
 }
 
 @media (min-width: 640px) {
@@ -494,11 +547,12 @@ canvas {
     scrollbar-width: none;
 }
 
-/* 黄金鱼潮横幅动画 */
+/* 黄金鱼潮横幅动画 (纯合成层属性) */
 @keyframes tideBannerPulse {
-    0%, 100% { box-shadow: 0 0 15px rgba(251, 191, 36, 0.4); }
-    50% { box-shadow: 0 0 28px rgba(251, 191, 36, 0.85); }
+    0% { transform: scale(1); opacity: 0.94; }
+    100% { transform: scale(1.02); opacity: 1; }
 }
 .golden-tide-banner {
-    animation: tideBannerPulse 1.5s infinite;
+    box-shadow: 0 0 18px rgba(251, 191, 36, 0.65);
+    animation: tideBannerPulse 1.5s infinite alternate;
 }
