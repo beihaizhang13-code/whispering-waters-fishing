@@ -29,7 +29,7 @@ export function createHealthRoutes({ config, repositories }) {
           service: 'whispering-waters-fishing-api',
           status: isReady ? 'ok' : 'degraded',
           ready: isReady,
-          version: '2.1.0-foundation',
+          version: '2.2.0',
           catalogVersion: gameCatalog.CATALOG_VERSION,
           runtime: config.runtime,
           appEnv: config.appEnv,
